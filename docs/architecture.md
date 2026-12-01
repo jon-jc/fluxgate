@@ -127,17 +127,24 @@ on this row even with multiple aggregator replicas.
 
 The query worker reads changed rows using revision and a stable series/window
 tie-break key. Only the latest rollup row is stored: several changes between polls
-can coalesce. The SSE cursor is connection-local and is not exposed for replay.
-Reconnects require REST reconciliation; see [live stream](api.md#live-stream).
+can coalesce. Each event's id is that position -- revision plus tie-break key,
+bound to the tenant -- so a client reconnecting with `Last-Event-ID` continues
+from the next change, and a position the server can no longer honour (too far
+behind, from another tenant, or ahead of a restored database) is answered with a
+`reset` event rather than a silent gap; see [live stream](api.md#live-stream).
+Windows moved into the archive by retention produce no stream events: streams
+follow recent changes, and REST reads both tiers.
 
 ## Storage model
 
 | Table | Identity and responsibility |
 | --- | --- |
 | `rollups` | Primary key `(tenant_id, metric, kind, label_hash, window_start)`; labels, window end, scalar statistics, last event time, buckets, update time, revision |
+| `rollups_archive` | Same key as `rollups`; one row per series per hour, merged from expired windows by retention |
 | `processed_batches` | Primary key `(tenant_id, batch_id, window_start)`; commit-time delivery claims |
 | `ingest_requests` | Primary key `(tenant_id, idempotency_key)`; fingerprint, batch identity, saved response, publish state, creation/expiry |
 | `tenant_revisions` | One revision row per tenant; commit ordering for live updates |
+| `tenant_quota_buckets` | One token bucket per tenant; the shared source of rate-limit leases |
 | `schema_migrations` | Applied migration versions; restored consistently with application tables |
 
 Indexes support tenant/metric time reads, JSONB label filters, revision scans,

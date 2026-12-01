@@ -112,6 +112,11 @@ by cleanup. Verify that expired rows drain before resuming normal traffic.
 Migration 0008 is additive (the tenant quota table), but rerun runtime-role
 provisioning before rolling out ingest so it can lease tenant-wide quotas;
 without the grants it falls back to per-instance limits and says so in its logs.
+Migration 0009 only adds an aggregate function and needs nothing. Migration 0010
+adds the hourly archive, which every query reads: rerun runtime-role provisioning
+**before** rolling out the query service or aggregator from this release, or
+queries fail on the missing grant and compaction stops with expired windows left
+in place.
 Existing deployments must move/import the renamed Cloud Run resource addresses
 into `google_cloud_run_v2_service.service["ingest"|"aggregator"|"query"]` and review
 all state changes. Do not apply the bootstrap defaults to an existing live stack.
@@ -151,8 +156,9 @@ false; a routine redeploy does not trigger replay. Seek uses publication time an
 is eventually consistent. Follow the [Pub/Sub replay guide](https://cloud.google.com/pubsub/docs/replay-overview)
 and measure the procedure in staging.
 
-Restore `rollups`, `processed_batches`, `ingest_requests`, `tenant_revisions` and
-`schema_migrations` as one consistent database. Reapply runtime-role provisioning
+Restore `rollups`, `rollups_archive`, `processed_batches`, `ingest_requests`,
+`tenant_revisions`, `tenant_quota_buckets` and `schema_migrations` as one
+consistent database. Reapply runtime-role provisioning
 before starting services. If retry reservations were lost after the recovery point,
 keep ingestion closed until those records are recovered or affected clients have
 completed a coordinated cutover and stopped pre-restore retries. Broker replay
@@ -160,7 +166,7 @@ alone cannot rebuild HTTP retry outcomes. Keep original message identities durin
 replay and keep the recovery range inside the restored ledger's coverage.
 
 `scripts/verify_pipeline.py` also exercises a quiesced local logical backup and
-restore into a separate database. It compares all five tables, starts the restored
+restore into a separate database. It compares all seven tables, starts the restored
 services with restricted users, checks HTTP retry identity/conflicts, republishes
 an old batch to verify ledger suppression, and verifies a new write. This checks
 application recovery; it does not certify Cloud SQL PITR, an RPO/RTO, or recovery
