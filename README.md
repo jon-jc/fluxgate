@@ -143,7 +143,8 @@ flowchart LR
     I -->|confirmed publish| T((Pub/Sub raw topic))
     T --> A[aggregator]
     T -.->|dead-letter policy| D((Dead-letter topic))
-    A -->|rollups + delivery ledger| P
+    D -.->|index subscription| A
+    A -->|rollups + delivery ledger + dead-letter index| P
     P --> Q[query-api]
     Q -->|REST + SSE| C
     M[migrate job] -->|schema + runtime grants| P
@@ -152,8 +153,8 @@ flowchart LR
 | Component | Responsibility |
 | --- | --- |
 | `ingest-api` | Authenticate, validate, meter points, reserve retry identity, and publish |
-| `aggregator` | Consume, buffer bounded windows, persist rollups, acknowledge durable work, and prune retained data |
-| `query-api` | Read tenant-scoped rollups, metric/label metadata, and committed live updates |
+| `aggregator` | Consume, buffer bounded windows, persist rollups, acknowledge durable work, prune retained data, and index dead letters |
+| `query-api` | Read tenant-scoped rollups, metric/label metadata, committed live updates, and the dead-letter index |
 | `migrate` | Apply schema migrations and provision restricted database roles |
 | `loadgen` | Generate synthetic HTTP traffic for development and measurements |
 
@@ -193,6 +194,16 @@ corrections, including after a window has
 already committed. Admission is atomic for each batch: capacity exhaustion
 returns the whole batch for redelivery. Sustained overload can reach the
 configured dead-letter policy and requires operator attention.
+
+A dead-lettered batch is no longer visible only to someone who can pull the
+queue. The aggregator reads a subscription of its own on the dead-letter topic
+and describes each message in PostgreSQL: whether its payload decodes, what it
+carried, which windows it feeds, and -- from the delivery ledger -- whether that
+data reached the rollups after all. `GET /v1/dead-letters` serves it per tenant.
+The payload stays in the broker and replay stays an operator procedure; the
+index cannot stop the pipeline, and it reports when it last read the queue so
+an empty list can be told from one nothing is feeding
+([ADR 10](docs/adr/0010-dead-letter-index.md)).
 
 Delivery-ledger reads run concurrently within the receive and database-pool
 limits. A slow lookup does not hold the shared admission lock or delay collecting
@@ -235,6 +246,7 @@ their last position. CI runs it against the services each commit builds.
 | `GET /v1/metrics` | Query | List stored metric metadata |
 | `GET /v1/labels` | Query | Discover label keys or values |
 | `GET /v1/stream` | Query | Stream committed rollup updates over SSE |
+| `GET /v1/dead-letters`, `GET /v1/dead-letters/{id}` | Query | List batches the pipeline could not deliver, and inspect one |
 | `GET /healthz`, `GET /readyz`, `GET /v1/version` | All three services | Process health, dependencies, and build identity |
 
 ### Input and retry rules
@@ -334,10 +346,17 @@ The check covers:
   retention spanning more than one 10,000-row cleanup transaction.
 - Expired windows compacted into archived hours by the restricted aggregator
   role, with every observation accounted for.
-- A quiesced PostgreSQL backup restored into a separate database. All seven
+- A valid batch and a poison message dead-lettered by the broker itself: the
+  aggregator is denied its delivery ledger until attempts run out. Both are
+  indexed under the restricted roles and listed for their tenant only. The
+  valid one is then replayed from the inspection subscription as the runbook
+  describes, counted exactly once, and resolved from the ledger; the poison one
+  stays open.
+- A quiesced PostgreSQL backup restored into a separate database. All nine
   tables (rollups, archive, ledger, retry reservations, revisions, quota
-  buckets, migrations) are compared before restricted services verify HTTP retry
-  identity, broker duplicate suppression, and a fresh write.
+  buckets, the dead-letter index and its status, migrations) are compared before
+  restricted services verify HTTP retry identity, broker duplicate suppression,
+  and a fresh write.
 
 ### Recorded local results
 
@@ -478,6 +497,7 @@ for its four operational alert policies.
 | `fluxgate_publish_batches_total` | Successful, failed, or shed publishes |
 | `fluxgate_ratelimit_leases_total` | Tenant-wide quota leases: `leased`, `error` (request answered 503 for retry), `fallback` (breaker open; per-instance limits in force) |
 | `fluxgate_consume_messages_total` | Accepted, retried, or rejected deliveries |
+| `fluxgate_deadletter_indexed_total` | Dead-lettered messages, by whether the payload was unreadable or delivery was exhausted |
 | `fluxgate_resilience_breaker_state` | Closed, half-open, or open publish circuit |
 
 Metrics use bounded route patterns, method labels, and status classes. Unknown
@@ -527,11 +547,14 @@ grants: rerun runtime-role provisioning before deploying an ingest image that
 uses tenant scope, or its leases fail and it meters per instance until you do.
 Migration **0010** adds the hourly archive that every query reads: provision its
 grants before deploying query or aggregator images from that release.
+Migration **0011** adds the dead-letter index: apply Terraform for the
+aggregator's index subscription, then provision grants before deploying the
+query image. An aggregator missing either keeps consuming and retries the index.
 Changing an image does not undo an incompatible schema change.
 
 A database restore does not rewind Pub/Sub acknowledgments. Restore rollups,
 the hourly archive, delivery claims, retry reservations, stream revisions, quota
-buckets and migration records consistently, then coordinate replay. If retry reservations were lost, recover
+buckets, the dead-letter index and migration records consistently, then coordinate replay. If retry reservations were lost, recover
 them or coordinate affected clients before reopening ingestion: broker replay
 alone cannot reconstruct HTTP retry outcomes. The local restore check uses
 quiesced writers and does not certify Cloud SQL PITR or production recovery time.

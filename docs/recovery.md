@@ -38,27 +38,36 @@ tool built around the deployed Pub/Sub APIs and test it on a small sample before
 bulk replay. Do not send dead-letter payloads through `/v1/ingest`, which assigns
 new batch identities.
 
-1. Identify the dead-letter inspection subscription from Terraform output
+1. Start from the index: `GET /v1/dead-letters?state=open` per affected tenant,
+   or the dashboard's dead-letter view, shows which batches are missing, why as
+   far as the payload can say, and which windows they feed. It describes the
+   messages and cannot replay them. Dead letters with no usable tenant are not
+   listed for anyone; count them from `fluxgate_deadletter_indexed_total` and
+   the aggregator's "dead letter indexed" log lines.
+2. Identify the dead-letter inspection subscription from Terraform output
    `dead_letter_subscription`. Pull a bounded sample **without auto-acknowledging**.
-   Preserve a secured copy for diagnosis and track original message IDs.
-2. Determine whether the cause is malformed/unsupported envelopes, permissions,
+   Preserve a secured copy for diagnosis and track original message IDs. Do not
+   pull from `dead_letter_index_subscription`: it belongs to the aggregator.
+3. Determine whether the cause is malformed/unsupported envelopes, permissions,
    database failure, capacity, or an implementation defect. Temporary dependency
    failures can exhaust attempts too; a dead letter does not imply bad user data.
-3. Confirm the relevant `processed_batches` claims remain available and that
+4. Confirm the relevant `processed_batches` claims remain available and that
    restored data and source payloads cover the intended replay range. If the
    horizon is outside retained claims, stop and design reconciliation/rebuild
    before publishing anything.
-4. Unwrap Pub/Sub's dead-letter wrapper to recover the original Fluxgate envelope.
+5. Unwrap Pub/Sub's dead-letter wrapper to recover the original Fluxgate envelope.
    Validate its schema and routing metadata. Preserve tenant ID, batch ID,
    `received_at`, point timestamps, metric/kind/labels, and values. Do not invent
    a fresh identity to work around a rejection.
-5. Republish the original envelope and appropriate attributes to the raw topic
+6. Republish the original envelope and appropriate attributes to the raw topic
    using a bounded rate. Wait for publish confirmation, then acknowledge the
    inspected DLQ message. If that ack is uncertain, repeating the same original
    identity remains safe within the ledger horizon.
-6. Monitor replay backlog, new dead letters, durable claims, and query totals.
-   Reconcile expected contributions before increasing the replay rate or declaring
-   the queue recovered.
+7. Monitor replay backlog, new dead letters, durable claims, and query totals.
+   A replayed batch's index entry turns `resolved` within about 15 seconds of
+   its last window committing; one that is dead-lettered again appears as a new
+   entry. Reconcile expected contributions before increasing the replay rate or
+   declaring the queue recovered.
 
 If payload correction is necessary, classify whether any original windows were
 already committed. Mutating the content under an existing batch ID can cause
@@ -72,9 +81,12 @@ stored rollup.
 The recovery unit is the complete application database:
 
 - `rollups`
+- `rollups_archive`
 - `processed_batches`
 - `ingest_requests`
 - `tenant_revisions`
+- `tenant_quota_buckets`
+- `dead_letters` and `dead_letter_index_status`
 - `schema_migrations`
 
 Keep them at one consistent recovery point. Preserve or reprovision the expected
@@ -118,8 +130,10 @@ production RPO/RTO.
    and Google's [Pub/Sub replay guide](https://docs.cloud.google.com/pubsub/docs/replay-overview)
    for retention requirements and eventual seek consistency.
 3. Restore all application tables consistently -- rollups, the hourly archive,
-   the delivery ledger, retry reservations, tenant revisions, quota buckets and
-   migration records -- and provision runtime grants. Reconcile
+   the delivery ledger, retry reservations, tenant revisions, quota buckets, the
+   dead-letter index and migration records -- and provision runtime grants. The
+   index is derived from the broker, so losing it loses visibility rather than
+   data; restored with the rest, it keeps describing what was open. Reconcile
    the restored ledger horizon with the chosen replay interval before starting
    consumers. Publication time used for seek is different from metric event time.
 4. Recover missing HTTP retry reservations or coordinate affected clients so

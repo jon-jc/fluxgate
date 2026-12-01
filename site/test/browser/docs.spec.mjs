@@ -126,7 +126,11 @@ test("diagrams render, downloads are served, and unknown routes return 404", asy
   expect(errors).toEqual([]);
   const contract = await request.get("/openapi.json");
   expect(contract.ok()).toBe(true);
-  expect(Object.keys((await contract.json()).paths)).toHaveLength(8);
+  const paths = Object.keys((await contract.json()).paths);
+  expect(paths).toHaveLength(10);
+  expect(paths).toEqual(
+    expect.arrayContaining(["/v1/dead-letters", "/v1/dead-letters/{id}"]),
+  );
   expect((await request.get("/openapi.yaml")).ok()).toBe(true);
   for (const [alias, destination] of [
     ["/api/", "/api-reference/"],

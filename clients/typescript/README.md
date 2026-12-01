@@ -42,6 +42,11 @@ const latency = await client.query({
   metric: "checkout.latency_ms", agg: "p99", from: "-720h", step: "auto", labels: { region: "us" },
 });
 
+// Check. A 202 means accepted, not stored: batches the pipeline could not
+// deliver are listed here, with why and whether their data arrived after all.
+const { dead_letters, summary } = await client.deadLetters({ state: "open" });
+if (summary.open > 0) console.error(`${summary.open} batches are missing data`, dead_letters);
+
 // Watch. Save `stream.lastEventId` to resume after a restart.
 const stream = client.stream({ metric: "checkout.latency_ms" });
 for await (const event of stream) {
@@ -75,6 +80,17 @@ try {
 | `ConflictError` | The key was already used for different bytes | Investigate; a new key could count an earlier batch twice |
 | `BurstExceededError` | 429 without `Retry-After`: the batch exceeds the burst allowance | Split it into smaller batches; nothing was accepted |
 | `ProblemError` | Any other refusal | Branch on `code`; quote `requestId` when reporting |
+
+### Dead letters
+
+`deadLetters()` returns one page and the tenant-wide `summary`;
+`allDeadLetters()` iterates every entry across pages; `deadLetter(id)` returns
+one in full, with sampled points and the windows it feeds, or `undefined` when
+there is none with that ID.
+
+An empty list is good news only while `summary.checked_at` is recent. It is
+when the pipeline last confirmed it was reading the dead-letter queue; absent
+or old, nothing is looking. See the [API guide](../../docs/api.md#dead-letters).
 
 ## Develop
 

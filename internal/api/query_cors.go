@@ -5,6 +5,18 @@ import (
 	"strings"
 )
 
+// browserReadable reports whether a path is one of the read routes a browser
+// on another origin may call. Everything else is left without CORS headers.
+func browserReadable(path string) bool {
+	switch path {
+	case "/v1/query", "/v1/metrics", "/v1/labels", PathStream, PathDeadLetters:
+		return true
+	}
+	// One dead letter, by ID: a single segment beneath the collection.
+	id, found := strings.CutPrefix(path, PathDeadLetters+"/")
+	return found && id != "" && !strings.Contains(id, "/")
+}
+
 // queryCORS grants browser reads only to explicitly configured origins. It does
 // not grant credentials or bypass tenant authentication, and never enables
 // ingestion. Vary applies even to disallowed origins to prevent cache leakage.
@@ -15,9 +27,7 @@ func queryCORS(origins []string) func(http.Handler) http.Handler {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/query", "/v1/metrics", "/v1/labels", PathStream:
-			default:
+			if !browserReadable(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}

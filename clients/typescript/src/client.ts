@@ -22,6 +22,12 @@ export type MetricSummary = Schemas["MetricSummary"];
 export type StreamRollup = Schemas["StreamRollup"];
 export type StreamReset = Schemas["StreamReset"];
 export type VersionInfo = Schemas["VersionInfo"];
+export type DeadLetter = Schemas["DeadLetter"];
+export type DeadLetterDetail = Schemas["DeadLetterDetail"];
+export type DeadLetterPage = Schemas["DeadLetterPage"];
+export type DeadLetterSummary = Schemas["DeadLetterSummary"];
+/** `state`, `limit` and `cursor` for one page of dead letters. */
+export type DeadLetterQuery = NonNullable<operations["listDeadLetters"]["parameters"]["query"]>;
 export type Aggregation = NonNullable<operations["queryRollups"]["parameters"]["query"]["agg"]>;
 
 /** Query parameters, with label filters as a map rather than `label.*` keys. */
@@ -220,6 +226,47 @@ export class FluxgateClient {
   async labelValues(metric: string, label: string, options?: CallOptions): Promise<string[]> {
     const body = await this.#read<{ values?: string[] }>(`${this.#queryUrl}/v1/labels?${new URLSearchParams({ metric, label })}`, options);
     return body.values ?? [];
+  }
+
+  /**
+   * One page of the batches the pipeline could not deliver, newest first, with
+   * a summary of all of them. A 202 from `ingest` means accepted, not stored:
+   * this is where a batch that was accepted and never stored shows up.
+   *
+   * An empty list means there are none only while `summary.checked_at` is
+   * recent. When it is absent or old, nothing is reading the dead-letter queue.
+   */
+  deadLetters(params: DeadLetterQuery = {}, options?: CallOptions): Promise<DeadLetterPage> {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined) search.set(key, String(value));
+    }
+    return this.#read<DeadLetterPage>(`${this.#queryUrl}/v1/dead-letters${search.size ? `?${search}` : ""}`, options);
+  }
+
+  /** Every dead letter matching `state`, newest first, following the cursor from page to page. */
+  async *allDeadLetters(params: Omit<DeadLetterQuery, "cursor"> = {}, options?: CallOptions): AsyncGenerator<DeadLetter, void, undefined> {
+    let cursor: string | undefined;
+    do {
+      const page = await this.deadLetters(cursor === undefined ? params : { ...params, cursor }, options);
+      yield* page.dead_letters;
+      cursor = page.next_cursor;
+    } while (cursor);
+  }
+
+  /**
+   * One dead letter in full: sampled points, every window it feeds and whether
+   * each is stored, and the start of a payload that could not be decoded.
+   * Resolves to `undefined` when this tenant has no dead letter with that ID,
+   * which is also the answer for one that expired or belongs to someone else.
+   */
+  async deadLetter(id: string, options?: CallOptions): Promise<DeadLetterDetail | undefined> {
+    try {
+      return await this.#read<DeadLetterDetail>(`${this.#queryUrl}/v1/dead-letters/${encodeURIComponent(id)}`, options);
+    } catch (err) {
+      if (err instanceof ProblemError && err.status === 404) return undefined;
+      throw err;
+    }
   }
 
   /** Build metadata of the ingest or query service. */

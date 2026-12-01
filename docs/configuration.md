@@ -97,6 +97,7 @@ knobs. API key fields and rotation are documented in [security](security.md).
 | `PUBSUB_TOPIC_RAW` | `telemetry-raw` | Accepted batch topic |
 | `PUBSUB_TOPIC_DLQ` | `telemetry-dlq` | Dead-letter topic |
 | `PUBSUB_SUBSCRIPTION_AGGREGATOR` | `telemetry-aggregator` | Shared worker subscription |
+| `PUBSUB_SUBSCRIPTION_DLQ_INDEX` | `telemetry-dlq-index` if emulator configured, otherwise empty | Aggregator's own subscription on the dead-letter topic, read to [index dead letters](api.md#dead-letters) for the query API. Empty disables the index only. Never the inspection subscription operators replay from. Entries expire at `PUBSUB_DLQ_RETENTION` |
 | `PUBSUB_RETENTION` | `24h` | Source replay horizon used for topology/retention validation; 10m–744h |
 | `PUBSUB_DLQ_RETENTION` | `168h` | Dead-letter horizon; 10m–744h |
 | `PUBSUB_PUBLISH_TIMEOUT` | `10s` | Positive publish confirmation deadline |

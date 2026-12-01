@@ -129,6 +129,9 @@ func newQueryHarness(t *testing.T, opts ...func(*api2Config)) *queryHarness {
 	if cfg.reader != nil {
 		source = cfg.reader
 	}
+	if cfg.deadLetters == nil {
+		cfg.deadLetters = &fakeDeadLetters{}
+	}
 
 	keys := fmt.Sprintf(`[{"key_id":%q,"tenant_id":%q,"secret_sha256":%q}]`,
 		testKeyID, testTenant, auth.HashSecret(testSecret))
@@ -154,10 +157,11 @@ func newQueryHarness(t *testing.T, opts ...func(*api2Config)) *queryHarness {
 		Health: health,
 		Auth:   auth.Options{Store: keyStore},
 		Query: QueryDeps{
-			Reader: source,
-			Limits: cfg.limits,
-			Stream: cfg.stream,
-			Now:    func() time.Time { return queryNow },
+			Reader:      source,
+			DeadLetters: cfg.deadLetters,
+			Limits:      cfg.limits,
+			Stream:      cfg.stream,
+			Now:         func() time.Time { return queryNow },
 		},
 	})
 
@@ -171,6 +175,8 @@ type api2Config struct {
 	// reader replaces the default fake for tests that need a faithful model
 	// of the table rather than canned rows.
 	reader Reader
+	// deadLetters replaces the empty dead-letter index.
+	deadLetters DeadLetterReader
 }
 
 func TestDashboardAndCORSKeepTenantAuthentication(t *testing.T) {

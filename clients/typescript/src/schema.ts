@@ -184,6 +184,84 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/dead-letters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List batches the pipeline could not deliver.
+         * @description A batch answered with 202 is delivered to the aggregator through the
+         *     broker. When every delivery attempt fails, the broker sets the message
+         *     aside in a dead-letter queue, and it stops being retried. This lists
+         *     those messages for the tenant owning the credential, newest first:
+         *     what each carried, why it could not be delivered as far as its payload
+         *     can say, and whether its data reached the rollups after all.
+         *
+         *     **Reasons.** `invalid_envelope` means the payload does not decode, so
+         *     it was rejected on every attempt and replaying it unchanged would fail
+         *     again. `delivery_exhausted` means the payload is valid and something
+         *     outside it failed each time -- storage was unavailable, the aggregator
+         *     was at capacity, or an acknowledgement was lost. The broker does not
+         *     record which.
+         *
+         *     **States.** A dead letter is `open` while any window it feeds is
+         *     missing from the rollups, and `resolved` once every one of them is
+         *     committed, which happens when an operator replays it or when the data
+         *     had in fact been committed before the message was set aside. An
+         *     `invalid_envelope` names no windows and stays open until it expires.
+         *     `windows_committed` of `windows` says how much of an open one is
+         *     already stored.
+         *
+         *     **What this is not.** It is a description of each message, not the
+         *     message: the payload stays in the broker, which is where a replay is
+         *     made from, and nothing here can replay or discard anything. Entries
+         *     expire with the broker's dead-letter retention (seven days by
+         *     default), so the list never shows a message that could no longer be
+         *     replayed.
+         *
+         *     **Trusting an empty list.** `summary.checked_at` is when the pipeline
+         *     last confirmed it was reading the dead-letter queue. A list with no
+         *     entries means there are none only while that is recent; when it is
+         *     absent or old, nothing is looking.
+         */
+        get: operations["listDeadLetters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/dead-letters/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one dead letter in full.
+         * @description Everything the list reports, plus what a person needs to judge the
+         *     message: a sample of the points it carried, every window it feeds and
+         *     whether each is stored, and, when the payload could not be decoded,
+         *     the start of it as text.
+         *
+         *     A dead letter belonging to another tenant, one that has expired, and
+         *     an ID that was never issued are the same 404.
+         */
+        get: operations["getDeadLetter"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -326,6 +404,160 @@ export interface components {
             reason: "stale_cursor" | "future_cursor" | "foreign_cursor" | "lagging";
             /** Format: int64 */
             revision: number;
+        };
+        /**
+         * @description One message the broker stopped delivering, as described by the
+         *     pipeline. A property that is absent is unknown: the broker does not
+         *     always report how often it tried, and a payload that could not be read
+         *     has no received time or point timestamps.
+         */
+        DeadLetter: {
+            /** @description Stable for the life of the entry. Not the batch ID -- a batch dead-lettered twice has two. */
+            id: string;
+            /**
+             * @description `resolved` once every window the batch feeds is committed, so
+             *     nothing is missing. `open` otherwise.
+             * @enum {string}
+             */
+            state: "open" | "resolved";
+            /**
+             * @description `invalid_envelope`: the payload does not decode and cannot be
+             *     replayed as it is. `delivery_exhausted`: the payload is valid and
+             *     every delivery attempt failed; it can be replayed.
+             * @enum {string}
+             */
+            reason: "invalid_envelope" | "delivery_exhausted";
+            /**
+             * @description For an `invalid_envelope`, what the decoder objected to. For a
+             *     `delivery_exhausted`, a fixed sentence: the broker does not record
+             *     why delivery failed. Human-readable; do not branch on it.
+             */
+            detail: string;
+            /** @description The `batch_id` the ingest API returned for this batch. */
+            batch_id?: string;
+            /** @description The `X-Request-Id` of the ingest request, for finding it in logs and traces. */
+            request_id?: string;
+            /**
+             * Format: date-time
+             * @description When the broker set the message aside.
+             */
+            dead_lettered_at: string;
+            /**
+             * Format: date-time
+             * @description When the ingest API published the batch.
+             */
+            published_at?: string;
+            /**
+             * Format: date-time
+             * @description When the ingest API accepted the batch. Known only for a readable payload.
+             */
+            received_at?: string;
+            /**
+             * Format: date-time
+             * @description When the pipeline found every window committed.
+             */
+            resolved_at?: string;
+            /** @description Deliveries the broker attempted before giving up. */
+            delivery_attempts?: number;
+            payload_bytes: number;
+            /**
+             * @description Points in the batch. For an `invalid_envelope` this is the count
+             *     its publisher declared, or 0 when there is none.
+             */
+            points: number;
+            /**
+             * Format: date-time
+             * @description The earliest point timestamp in the batch.
+             */
+            first_point_at?: string;
+            /**
+             * Format: date-time
+             * @description The latest point timestamp in the batch.
+             */
+            last_point_at?: string;
+            /** @description Aggregation windows the batch feeds. 0 for an `invalid_envelope`. */
+            windows: number;
+            /** @description How many of those windows are stored. Equal to `windows` when resolved. */
+            windows_committed: number;
+            /** @description The batch's metrics by number of points, largest first. */
+            metrics: {
+                metric: string;
+                /** @enum {string} */
+                kind: "gauge" | "counter" | "histogram";
+                points: number;
+            }[];
+            /** @description True when the batch carries more than 20 distinct metrics. */
+            metrics_truncated?: boolean;
+        };
+        DeadLetterDetail: components["schemas"]["DeadLetter"] & {
+            /**
+             * @description The first points of the batch, in the order they were sent: at
+             *     most 20, and fewer when they are large. Compare its length with
+             *     `points` to see how much is shown. Empty for an
+             *     `invalid_envelope`.
+             */
+            sample: {
+                metric: string;
+                /** @enum {string} */
+                kind: "gauge" | "counter" | "histogram";
+                value: number;
+                /** Format: date-time */
+                timestamp: string;
+                labels: {
+                    [key: string]: string;
+                };
+            }[];
+            /** @description Every window the batch feeds, oldest first, and whether its data is stored. */
+            window_list: {
+                /** Format: date-time */
+                start: string;
+                committed: boolean;
+            }[];
+            /**
+             * @description The start of a payload that could not be decoded, as text, at
+             *     most 2 KiB. Bytes that are not printable text are shown as the
+             *     replacement character.
+             */
+            raw_preview?: string;
+            /** @description True when the payload is longer than `raw_preview`. */
+            raw_truncated?: boolean;
+        };
+        /**
+         * @description Counts over every dead letter the tenant has, whatever page or filter
+         *     the request used.
+         */
+        DeadLetterSummary: {
+            /** @description Dead letters with data missing from the rollups. */
+            open: number;
+            /** @description Dead letters whose data is fully committed. */
+            resolved: number;
+            /** @description How many of the open ones are `invalid_envelope` and cannot be replayed as they are. */
+            open_unreadable: number;
+            /** @description Points carried by the open dead letters. */
+            open_points: number;
+            /**
+             * Format: date-time
+             * @description When the most recent dead letter, open or resolved, was set aside.
+             */
+            newest_at?: string;
+            /**
+             * Format: date-time
+             * @description When the oldest open dead letter was set aside.
+             */
+            oldest_open_at?: string;
+            /**
+             * Format: date-time
+             * @description When the pipeline last confirmed it was reading the dead-letter
+             *     queue. Absent when it never has. An empty list is only good news
+             *     while this is recent.
+             */
+            checked_at?: string;
+        };
+        DeadLetterPage: {
+            dead_letters: components["schemas"]["DeadLetter"][];
+            /** @description Pass as `cursor` for the next page. Absent on the last page. */
+            next_cursor?: string;
+            summary: components["schemas"]["DeadLetterSummary"];
         };
         MetricSummary: {
             metric?: string;
@@ -749,6 +981,74 @@ export interface operations {
             /** @description Capacity exhausted; respect Retry-After before retrying. */
             503: components["responses"]["Problem"];
             /** @description Initial database operation exceeded its deadline before stream headers. */
+            504: components["responses"]["Problem"];
+        };
+    };
+    listDeadLetters: {
+        parameters: {
+            query?: {
+                /** @description Restrict the list to `open` or `resolved`. Omit for both. */
+                state?: "open" | "resolved";
+                /** @description Page size. Defaults to 50 for absent, malformed or nonpositive input; capped at 200. */
+                limit?: number;
+                /**
+                 * @description The `next_cursor` of the previous page. Opaque; a value this API
+                 *     did not issue is rejected with 422. Pages do not repeat or skip an
+                 *     entry even when new dead letters arrive between them.
+                 */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of dead letters and the tenant-wide summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeadLetterPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The state or cursor was not valid. */
+            422: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            /** @description Capacity exhausted; respect Retry-After before retrying. */
+            503: components["responses"]["Problem"];
+            504: components["responses"]["Problem"];
+        };
+    };
+    getDeadLetter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The `id` of a dead letter from the list. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The dead letter. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeadLetterDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description This tenant has no dead letter with that ID. */
+            404: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+            /** @description Capacity exhausted; respect Retry-After before retrying. */
+            503: components["responses"]["Problem"];
             504: components["responses"]["Problem"];
         };
     };

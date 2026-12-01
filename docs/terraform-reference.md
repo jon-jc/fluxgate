@@ -73,6 +73,7 @@ configuration gates without making those cloud claims.
 | `raw_topic` | Accepted batch topic |
 | `dead_letter_topic` | Dead-letter topic |
 | `dead_letter_subscription` | Inspection subscription for bounded diagnosis/replay |
+| `dead_letter_index_subscription` | Read by the aggregator to index dead letters for the query API; not for operators |
 | `database_instance` | Cloud SQL instance name |
 | `database_private_ip` | Private address, not directly reachable from an ordinary public client |
 | `service_accounts` | Map of ingest, aggregator, and query service-account emails |
@@ -101,6 +102,7 @@ Some deployment settings are fixed in the module rather than exposed as inputs:
 | VPC connector size | Minimum 2, maximum 3 instances |
 | Worker subscription retry | Minimum 1s, maximum 60s backoff; no subscription expiry |
 | DLQ inspection | Seven-day retention, 60s ack deadline, no subscription expiry |
+| DLQ index | Second subscription on the dead-letter topic, readable only by the aggregator; seven-day retention, 60s ack deadline, 5s–300s retry backoff, no expiry |
 | Acknowledged messages | Worker subscription does not retain them itself; raw topic retention supports deliberate replay |
 
 These are module declarations, not evidence that a backup can be restored or

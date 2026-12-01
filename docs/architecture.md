@@ -14,7 +14,10 @@ flowchart LR
     A -->|Tenant transaction| D[(Rollups + delivery ledger + revisions)]
     A -->|Ack after commit| S
     S -->|Delivery attempts exhausted| DLQ[Dead-letter topic + inspection subscription]
+    DLQ -->|Index subscription| A
+    A -->|Describe each dead letter| X[(Dead-letter index)]
     D --> Q[Query API replicas]
+    X --> Q
     Q -->|REST / live SSE| V[Reader]
     M[Migration job] -->|Schema and runtime grants| D
 ```
@@ -145,10 +148,12 @@ follow recent changes, and REST reads both tiers.
 | `ingest_requests` | Primary key `(tenant_id, idempotency_key)`; fingerprint, batch identity, saved response, publish state, creation/expiry |
 | `tenant_revisions` | One revision row per tenant; commit ordering for live updates |
 | `tenant_quota_buckets` | One token bucket per tenant; the shared source of rate-limit leases |
+| `dead_letters` | One row per dead-lettered message: a description, a bounded sample, the windows it feeds and which are committed. Derived from the broker; not a copy of the payload |
+| `dead_letter_index_status` | One row: when the index last confirmed it was reading the dead-letter queue |
 | `schema_migrations` | Applied migration versions; restored consistently with application tables |
 
 Indexes support tenant/metric time reads, JSONB label filters, revision scans,
-and retention. The current schema is the result of **all ten migrations**;
+and retention. The current schema is the result of **all eleven migrations**;
 `0001_rollups.sql` alone does not describe current primary keys or revisions.
 Migrations are embedded in the binaries and serialized with an advisory lock.
 There are no down migrations.
@@ -205,6 +210,39 @@ preserve; it is not acknowledged and discarded. Production replay must retain
 the original envelope identities. The public ingest endpoint assigns a new
 identity and therefore is not a substitute for broker replay. See
 [dead-letter recovery](recovery.md#dead-letter-replay).
+
+## Dead-letter index
+
+A dead-lettered message used to be visible only by pulling the inspection
+subscription. The aggregator now also reads a subscription of its own on the
+dead-letter topic and writes one row per message to `dead_letters`, which the
+query API serves to the tenant it belongs to
+([API](api.md#dead-letters), [ADR 10](adr/0010-dead-letter-index.md)).
+
+- **It describes; it does not move.** Each subscription on a topic receives its
+  own copy, so the index acknowledging what it has recorded takes nothing from
+  the inspection subscription. The payload stays in the broker, which remains
+  the only source for a replay. A row holds a bounded description: counts, up
+  to 20 metric names, up to 20 sampled points, and the windows the batch feeds.
+- **The reason comes from decoding the payload again**, exactly as the
+  aggregator does. A payload that does not decode was rejected on every
+  attempt (`invalid_envelope`). One that does was failed by something outside
+  it (`delivery_exhausted`) and can be replayed. The broker records neither.
+- **Resolution comes from the delivery ledger.** Every 15 seconds the
+  aggregator compares open dead letters with `processed_batches`. When every
+  window a batch feeds has a claim, its data is in the rollups -- by replay, or
+  because it was committed before an acknowledgement was lost -- and the row is
+  marked resolved. Committed windows are accumulated, not recounted, so a row
+  does not turn back into a missing one when the ledger is pruned.
+- **Attribution.** A readable payload names its tenant. An unreadable one is
+  attributed by the `tenant_id` attribute the ingest API published; a message
+  with no usable tenant is stored without one and no credential can read it.
+- **It cannot stop the pipeline.** A missing subscription or grant is logged
+  and retried with backoff; the aggregator keeps consuming. Because an empty
+  list would then be indistinguishable from a healthy one, the index records
+  when it last read the queue and the API reports it as `summary.checked_at`.
+- **Retention.** Rows are deleted at `PUBSUB_DLQ_RETENTION`, the same horizon
+  as the broker's copy.
 
 ## Scaling boundaries
 

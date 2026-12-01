@@ -20,9 +20,12 @@ import (
 	"syscall"
 	"time"
 
+	pubsub "cloud.google.com/go/pubsub/v2"
+
 	"github.com/jon-jc/fluxgate/internal/aggregate"
 	"github.com/jon-jc/fluxgate/internal/aggregator"
 	"github.com/jon-jc/fluxgate/internal/config"
+	"github.com/jon-jc/fluxgate/internal/deadletter"
 	"github.com/jon-jc/fluxgate/internal/httpx"
 	"github.com/jon-jc/fluxgate/internal/observability"
 	"github.com/jon-jc/fluxgate/internal/pubsubx"
@@ -131,7 +134,8 @@ func run() error {
 			cfg.PubSub.ProjectID,
 			cfg.PubSub.RawTopic,
 			cfg.PubSub.DeadLetterTopic,
-			cfg.PubSub.AggregatorSubscription)
+			cfg.PubSub.AggregatorSubscription,
+			cfg.PubSub.DeadLetterIndexSubscription)
 
 		if bootstrapErr := pubsubx.Ensure(ctx, client, topo, logger); bootstrapErr != nil {
 			return fmt.Errorf("bootstrap pub/sub topology: %w", bootstrapErr)
@@ -194,18 +198,64 @@ func run() error {
 		OnDrain:  func() { health.SetReady(false) },
 	})
 
-	health.SetReady(true)
-
-	return runAll(ctx, logger,
-		named{"subscriber", subscriber.Run},
-		named{"flusher", runner.Run},
-		named{"probes", probes.Run},
-		named{"retention", func(ctx context.Context) error { return prune(ctx, db, cfg, logger) }},
-		named{"reporter", func(ctx context.Context) error {
+	components := []named{
+		{"subscriber", subscriber.Run},
+		{"flusher", runner.Run},
+		{"probes", probes.Run},
+		{"retention", func(ctx context.Context) error { return prune(ctx, db, cfg, logger) }},
+		{"reporter", func(ctx context.Context) error {
 			return report(ctx, engine, runner, metrics, logger)
 		}},
-	)
+	}
+	if cfg.PubSub.DeadLetterIndexSubscription != "" {
+		index, indexErr := deadLetterIndex(client, db, cfg, metrics, logger)
+		if indexErr != nil {
+			return indexErr
+		}
+		components = append(components, named{"dead-letter index", index})
+	}
+
+	health.SetReady(true)
+
+	return runAll(ctx, logger, components...)
 }
+
+// deadLetterIndex returns the component that records dead letters for the
+// query API to serve.
+//
+// It reads its own subscription on the dead-letter topic and writes
+// descriptions to Postgres. Unlike every other component it cannot stop the
+// process: a missing subscription or an unapplied grant is logged and retried,
+// because losing sight of the dead-letter queue must never cost the pipeline
+// that feeds it.
+func deadLetterIndex(
+	client *pubsub.Client, db *store.DB, cfg config.Config,
+	metrics *observability.Metrics, logger *slog.Logger,
+) (func(context.Context) error, error) {
+	source, err := pubsubx.NewRawSubscriber(client, cfg.PubSub.DeadLetterIndexSubscription, deadLetterIndexOutstanding)
+	if err != nil {
+		return nil, err
+	}
+	recorder, err := deadletter.New(deadletter.Options{
+		Store:      db,
+		WindowSize: cfg.Aggregator.WindowSize,
+		Metrics:    metrics,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	logger.Info("dead-letter index enabled",
+		slog.String("subscription", cfg.PubSub.DeadLetterIndexSubscription),
+		slog.Duration("retention", cfg.PubSub.DeadLetterRetention))
+	return func(ctx context.Context) error { return recorder.Run(ctx, source) }, nil
+}
+
+// deadLetterIndexOutstanding bounds the dead letters held while being
+// indexed. Each is one small insert, so a handful at a time keeps up with any
+// rate at which messages can be dead-lettered.
+const deadLetterIndexOutstanding = 16
 
 // named pairs a goroutine with a label, so a failure names the component that
 // produced it rather than a line number in a fan-in.
@@ -307,7 +357,8 @@ func probeRouter(
 	})
 }
 
-// prune enforces retention on rollups and the delivery ledger.
+// prune enforces retention on rollups, the delivery ledger, retry
+// reservations and the dead-letter index.
 func prune(ctx context.Context, db *store.DB, cfg config.Config, logger *slog.Logger) error {
 	ticker := time.NewTicker(cfg.Aggregator.PruneInterval)
 	defer ticker.Stop()
@@ -319,6 +370,13 @@ func prune(ctx context.Context, db *store.DB, cfg config.Config, logger *slog.Lo
 		case <-ticker.C:
 			if _, err := db.PruneIngestRequests(ctx); err != nil {
 				logger.Error("pruning retry requests failed", slog.Any("error", err))
+			}
+			if cfg.PubSub.DeadLetterIndexSubscription != "" {
+				// The index keeps a dead letter exactly as long as the broker
+				// keeps the message, so it never lists one nothing could replay.
+				if _, err := db.PruneDeadLetters(ctx, cfg.PubSub.DeadLetterRetention); err != nil {
+					logger.Error("pruning the dead-letter index failed", slog.Any("error", err))
+				}
 			}
 			ledger, err := db.PruneProcessedBatches(ctx, cfg.Aggregator.LedgerRetention)
 			if err != nil {

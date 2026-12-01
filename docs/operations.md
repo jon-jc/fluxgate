@@ -58,6 +58,8 @@ such as `2xx` or `5xx`, not exact codes. Use logs for individual statuses.
 | `fluxgate_aggregate_pending_messages` | Admitted deliveries awaiting durable settlement, including writes in progress |
 | `fluxgate_aggregate_pending_encoded_bytes` | Wire payload bytes awaiting durable settlement |
 | `fluxgate_aggregate_watermark_lag_seconds` | Wall clock minus engine watermark; not end-to-end durable visibility |
+| `fluxgate_deadletter_indexed_total` | Dead-lettered messages indexed for reading, by `reason` (`invalid_envelope`, `delivery_exhausted`). Any increase is data that did not reach the rollups on its first pass |
+| `fluxgate_deadletter_resolved_total` | Indexed dead letters later found fully committed, by replay or because the commit had happened before the message was set aside |
 
 The registry also defines `fluxgate_ingest_points_accepted_total`,
 `fluxgate_ingest_points_rejected_total`, and `fluxgate_ingest_batch_points`, but
@@ -164,6 +166,8 @@ sample before changing concurrency or restarting workers.
 | `fluxgate_ratelimit_leases_total{outcome="fallback"}` rising, "degraded to per-instance limits" warnings | The lease breaker is open: ingest's database is persistently unreachable or failing | Restore the database path; until then each replica enforces limits alone, so tenants may exceed their allowance by the replica count |
 | Ingest 503 | Admission concurrency, publisher circuit, Pub/Sub permissions, SQL retry-store health | Retry same bytes/key; reduce pressure and repair the failing dependency |
 | 202 but query is empty | Same tenant/key, correct query service, checkpoint delay, window-start range, label filters, worker logs/backlog/DLQ | Wait for normal checkpoint, then locate the stalled stage; do not republish under a new key |
+| Dead letters listed by `GET /v1/dead-letters` or the dashboard | `reason` and `detail` of each; aggregator logs for the `request_id`; database and capacity health at `dead_lettered_at` | `invalid_envelope`: find what published an undecodable body. `delivery_exhausted`: fix the dependency, then [replay](recovery.md#dead-letter-replay); the entry resolves by itself once the data commits |
+| Dead-letter list is empty but `summary.checked_at` is absent or old | `PUBSUB_SUBSCRIPTION_DLQ_INDEX` on the aggregator, the subscription's existence and IAM, "the dead-letter index stopped receiving" in aggregator logs, runtime grants on `dead_letters` | Create the subscription or grant; the index retries by itself and the pipeline is unaffected meanwhile |
 | Query 200 is incomplete | `truncated`, series/point limits | Narrow range and labels; aggregate only complete responses |
 | Query 422 for a large read | Materialized byte budget or range validation | Narrow the read; raising HTTP body size does not raise query budget |
 | Query 500/504 | SQL reachability, schema/grants, locks, pool pressure, handler deadline | Fix the dependency or reduce read cost; persistent timeouts are not solved by retries alone |

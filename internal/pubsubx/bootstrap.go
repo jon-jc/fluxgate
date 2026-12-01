@@ -158,8 +158,11 @@ func isAlreadyExists(err error) bool {
 // message on a subscription without one is redelivered indefinitely: it blocks
 // nothing by itself, but it burns quota forever and buries real failures in
 // the logs.
-func DefaultTopology(projectID, rawTopic, dlqTopic, aggregatorSub string) Topology {
-	return Topology{
+//
+// deadLetterIndexSub names the aggregator's subscription on the dead-letter
+// topic, from which it indexes dead letters for reading; empty leaves it out.
+func DefaultTopology(projectID, rawTopic, dlqTopic, aggregatorSub, deadLetterIndexSub string) Topology {
+	topo := Topology{
 		ProjectID: projectID,
 		Topics:    []string{rawTopic, dlqTopic},
 		Subscriptions: []SubscriptionSpec{
@@ -189,6 +192,23 @@ func DefaultTopology(projectID, rawTopic, dlqTopic, aggregatorSub string) Topolo
 			},
 		},
 	}
+	if deadLetterIndexSub != "" {
+		topo.Subscriptions = append(topo.Subscriptions, SubscriptionSpec{
+			// A second subscription rather than a second reader of the first:
+			// each subscription gets its own copy of every message, so the
+			// index can acknowledge what it has recorded without taking the
+			// message away from whoever will inspect or replay it.
+			Name:              deadLetterIndexSub,
+			Topic:             dlqTopic,
+			AckDeadline:       60 * time.Second,
+			RetentionDuration: 7 * 24 * time.Hour,
+			// An index that cannot be written waits rather than spinning: the
+			// usual cause is the database that dead-lettered the message.
+			MinBackoff: 5 * time.Second,
+			MaxBackoff: 5 * time.Minute,
+		})
+	}
+	return topo
 }
 
 // Pub/Sub's own bounds. Values outside these ranges are rejected by the API

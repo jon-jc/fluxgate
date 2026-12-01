@@ -47,6 +47,8 @@ func NewQueryRouter(deps QueryRouterDeps) http.Handler {
 	mux.Handle("GET /v1/metrics", authenticated(admit(handleMetrics(deps.Query))))
 	mux.Handle("GET /v1/labels", authenticated(admit(handleLabels(deps.Query))))
 	mux.Handle("GET /v1/stream", authenticated(handleStream(deps.Query)))
+	mux.Handle("GET "+PathDeadLetters, authenticated(admit(handleDeadLetters(deps.Query))))
+	mux.Handle("GET "+PathDeadLetters+"/{id}", authenticated(admit(handleDeadLetter(deps.Query))))
 
 	mux.Handle("/", handleUnmatched(mux))
 

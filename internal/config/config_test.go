@@ -526,3 +526,46 @@ func TestQueryDefaultRangeMustFitTheMaximum(t *testing.T) {
 		t.Errorf("error does not mention QUERY_DEFAULT_RANGE:\n%v", err)
 	}
 }
+
+// TestDeadLetterIndexIsOnOnlyWhereItsSubscriptionExists pins the default to
+// the bootstrap. A deployed aggregator that guessed a subscription name would
+// spend its life retrying one Terraform never created.
+func TestDeadLetterIndexIsOnOnlyWhereItsSubscriptionExists(t *testing.T) {
+	requirements := Requirements{Database: true, PubSub: true, Aggregator: true}
+	base := map[string]string{
+		"ENVIRONMENT":    "dev",
+		"DATABASE_URL":   "postgres://localhost/fluxgate",
+		"GCP_PROJECT_ID": "p",
+	}
+	with := func(extra map[string]string) map[string]string {
+		merged := map[string]string{}
+		for k, v := range base {
+			merged[k] = v
+		}
+		for k, v := range extra {
+			merged[k] = v
+		}
+		return merged
+	}
+
+	for name, tc := range map[string]struct {
+		vars map[string]string
+		want string
+	}{
+		"deployed, unset":       {nil, ""},
+		"deployed, named":       {map[string]string{"PUBSUB_SUBSCRIPTION_DLQ_INDEX": "fluxgate-dev-telemetry-dlq-index"}, "fluxgate-dev-telemetry-dlq-index"},
+		"emulator":              {map[string]string{"PUBSUB_EMULATOR_HOST": "localhost:8681"}, "telemetry-dlq-index"},
+		"emulator, renamed":     {map[string]string{"PUBSUB_EMULATOR_HOST": "localhost:8681", "PUBSUB_SUBSCRIPTION_DLQ_INDEX": "mine"}, "mine"},
+		"emulator, blank value": {map[string]string{"PUBSUB_EMULATOR_HOST": "localhost:8681", "PUBSUB_SUBSCRIPTION_DLQ_INDEX": " "}, "telemetry-dlq-index"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load(env(with(tc.vars)), "fluxgate-aggregator", requirements)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if got := cfg.PubSub.DeadLetterIndexSubscription; got != tc.want {
+				t.Errorf("DeadLetterIndexSubscription = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

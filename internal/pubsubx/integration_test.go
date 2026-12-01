@@ -461,7 +461,7 @@ func TestBootstrapIsIdempotent(t *testing.T) {
 func TestDefaultTopologyPairsEverySubscriptionWithADeadLetterQueue(t *testing.T) {
 	// A working subscription without a dead-letter policy redelivers a poison
 	// message forever, burning quota and burying real failures in the logs.
-	topo := pubsubx.DefaultTopology("p", "raw", "dlq", "agg")
+	topo := pubsubx.DefaultTopology("p", "raw", "dlq", "agg", "")
 
 	var working *pubsubx.SubscriptionSpec
 	for i := range topo.Subscriptions {

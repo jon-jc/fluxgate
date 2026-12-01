@@ -125,7 +125,8 @@ func run() error {
 		Auth:    authOpts,
 		Metrics: metrics,
 		Query: api.QueryDeps{
-			Reader: db,
+			Reader:      db,
+			DeadLetters: db,
 			Limits: query.Limits{
 				MaxRange:     cfg.Query.MaxRange,
 				MaxSeries:    cfg.Query.MaxSeries,

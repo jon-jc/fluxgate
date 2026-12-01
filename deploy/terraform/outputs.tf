@@ -23,6 +23,11 @@ output "dead_letter_subscription" {
   value       = google_pubsub_subscription.dead_letter_inspect.name
 }
 
+output "dead_letter_index_subscription" {
+  description = "Read by the aggregator to index dead letters for the query API. Operators inspect and replay from dead_letter_subscription instead."
+  value       = google_pubsub_subscription.dead_letter_index.name
+}
+
 output "database_instance" {
   description = "Cloud SQL instance name."
   value       = google_sql_database_instance.main.name

@@ -99,7 +99,7 @@ Bash after starting local dependencies:
 ```sh
 PUBSUB_EMULATOR_HOST=localhost:8681 \
 TEST_DATABASE_URL='postgres://fluxgate:fluxgate@localhost:5442/fluxgate?sslmode=disable' \
-  go test -count=1 -timeout 15m ./internal/pubsubx/... ./internal/store/... ./internal/aggregator/...
+  go test -count=1 -timeout 15m ./internal/pubsubx/... ./internal/store/... ./internal/aggregator/... ./internal/deadletter/...
 ```
 
 PowerShell:
@@ -107,13 +107,39 @@ PowerShell:
 ```powershell
 $env:PUBSUB_EMULATOR_HOST = 'localhost:8681'
 $env:TEST_DATABASE_URL = 'postgres://fluxgate:fluxgate@localhost:5442/fluxgate?sslmode=disable'
-go test -count=1 -timeout 15m ./internal/pubsubx/... ./internal/store/... ./internal/aggregator/...
+go test -count=1 -timeout 15m ./internal/pubsubx/... ./internal/store/... ./internal/aggregator/... ./internal/deadletter/...
 ```
 
 CI verifies that representative integration tests actually ran rather than
 silently skipping. Relevant coverage includes tenant isolation, claim conflicts,
 atomic rollback, revision ordering, query budgets, role denials, checkpoint
 deadlines, and concurrent ledger admission.
+
+### Producing a dead letter locally
+
+The Compose stack indexes dead letters by default, so the dashboard and
+`GET /v1/dead-letters` have something to show as soon as a message fails. To
+make one, publish a body no consumer can decode straight to the emulator, with
+the tenant attribute the ingest API would have set (the Compose key belongs to
+tenant `acme`):
+
+```sh
+curl -sS -X POST localhost:8681/v1/projects/fluxgate-local/topics/telemetry-raw:publish \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"data":"eyJzY2hlbWFfdmVyc2lvbiI6Ijk5In0=","attributes":{"tenant_id":"acme","batch_id":"poison-1"}}]}'
+```
+
+The aggregator rejects it on each of five deliveries, the emulator forwards it
+after about fifteen seconds, and it appears as an `invalid_envelope`:
+
+```sh
+curl -sS -H 'Authorization: Bearer fxg_local_local-dev-secret' localhost:8082/v1/dead-letters
+```
+
+A message published without a `tenant_id` attribute is still dead-lettered and
+indexed, but belongs to no tenant and is listed for none.
+`python scripts/verify_pipeline.py` also dead-letters a *valid* batch, by denying
+the aggregator its delivery ledger until attempts run out, and replays it.
 
 ## Packaged end-to-end and recovery tests
 

@@ -85,6 +85,33 @@ resource "google_pubsub_subscription" "dead_letter_inspect" {
   }
 }
 
+resource "google_pubsub_subscription" "dead_letter_index" {
+  name    = "${local.name}-telemetry-dlq-index"
+  topic   = google_pubsub_topic.dead_letter.id
+  labels  = local.common_labels
+  project = var.project_id
+
+  ack_deadline_seconds       = 60
+  message_retention_duration = "604800s"
+
+  # The aggregator reads this one to describe each dead letter in Postgres,
+  # where the query API serves it to the tenant it belongs to. It is a second
+  # subscription rather than a second reader of the inspection one: each
+  # subscription receives its own copy, so the index acknowledging what it has
+  # recorded takes nothing away from whoever inspects or replays.
+  #
+  # An index that cannot be written waits rather than spinning. The usual
+  # cause is the same database outage that dead-lettered the message.
+  retry_policy {
+    minimum_backoff = "5s"
+    maximum_backoff = "300s"
+  }
+
+  expiration_policy {
+    ttl = ""
+  }
+}
+
 # --- dead-letter permissions --------------------------------------------------
 #
 # Dead lettering is performed by Pub/Sub's own service agent, not by the

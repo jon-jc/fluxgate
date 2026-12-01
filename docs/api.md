@@ -18,6 +18,8 @@ query parameters cannot select another tenant.
 | Query | `GET /v1/metrics` | Available metric/kind combinations |
 | Query | `GET /v1/labels` | Label keys or values for a metric |
 | Query | `GET /v1/stream` | Future rollup updates as SSE |
+| Query | `GET /v1/dead-letters` | Batches the pipeline could not deliver, with a summary |
+| Query | `GET /v1/dead-letters/{id}` | One dead letter in full: sampled points, windows, raw preview |
 | All three | `GET /healthz`, `GET /readyz` | Liveness and readiness; no application API key |
 | All three | `GET /v1/version` | Build metadata; no application API key |
 
@@ -324,6 +326,49 @@ reads require the origin in `QUERY_ALLOWED_ORIGINS`; its preflight admits
 `Last-Event-ID` on the stream route only. Fluxgate does not provide cookie
 sessions or query-string credentials; keep API keys out of URLs.
 
+## Dead letters
+
+A `202` means a batch was accepted for delivery, not that it was stored. If
+every delivery attempt to the aggregator fails, the broker sets the message
+aside in a dead-letter queue and stops retrying it. Until now that was visible
+only to an operator with access to Pub/Sub. The query API lists a tenant's dead
+letters so the question "I got a 202 and the data is not there" has an answer:
+
+```sh
+curl -H "Authorization: Bearer $FLUXGATE_API_KEY" \
+  "$FLUXGATE_QUERY_URL/v1/dead-letters?state=open"
+```
+
+```json
+{"dead_letters":[{"id":"5f0c1d0a8a7b4c3e9d2f1a0b6c7d8e9f","state":"open","reason":"delivery_exhausted","detail":"The payload is valid; every delivery attempt failed before its data could be committed.","batch_id":"9f2c1a4be6d84f0fa1c3e7b25d908146","dead_lettered_at":"2026-09-04T01:30:12Z","delivery_attempts":20,"payload_bytes":18234,"points":200,"windows":2,"windows_committed":0,"metrics":[{"metric":"http.requests","kind":"counter","points":200}]}],"summary":{"open":1,"resolved":0,"open_unreadable":0,"open_points":200,"newest_at":"2026-09-04T01:30:12Z","oldest_open_at":"2026-09-04T01:30:12Z","checked_at":"2026-09-04T01:36:40Z"}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `reason` | `invalid_envelope`: the payload does not decode, was rejected on every attempt, and cannot be replayed as it is. `delivery_exhausted`: the payload is valid and something outside it failed each time, so it can be replayed. The broker does not record why delivery failed; `detail` carries the decoder's objection for the first and a fixed sentence for the second |
+| `state` | `open` while any window the batch feeds is missing from the rollups; `resolved` once all are committed. That happens after a replay, and also when the data had been committed before the message was set aside, which a lost acknowledgement can cause |
+| `windows`, `windows_committed` | How many aggregation windows the batch feeds and how many are stored. An open dead letter with some committed is partly stored. `GET /v1/dead-letters/{id}` names each window |
+| `batch_id`, `request_id` | The identity `POST /v1/ingest` returned and the `X-Request-Id` of that request, for correlating with client records and with logs |
+| `summary` | Counts over all of the tenant's dead letters, whatever the page or `state` filter |
+| `summary.checked_at` | When the pipeline last confirmed it was reading the dead-letter queue. **An empty list means "none" only while this is recent.** Absent or old means nothing is looking: the index is switched off or cannot reach its subscription |
+
+`limit` defaults to 50 and is capped at 200; follow `next_cursor` for more. Pages
+neither repeat nor skip an entry when new dead letters arrive between them. A
+property that is absent is unknown: an unreadable payload has no received time
+or point timestamps, and the broker does not always report its attempt count.
+
+The detail route adds `sample` (the first points of the batch, at most 20),
+`window_list` (every window and whether it is stored), and for an unreadable
+payload `raw_preview`, the first 2 KiB as text. Another tenant's dead letter, an
+expired one, and an ID that was never issued are the same `404`.
+
+This is a description of each message, not the message. The payload stays in
+the broker, nothing here can replay or discard it, and entries expire with the
+broker's dead-letter retention so the list never shows a message that could no
+longer be replayed. Replay is an operator procedure:
+[dead-letter recovery](recovery.md#dead-letter-replay). The design is recorded
+in [ADR 10](adr/0010-dead-letter-index.md).
+
 ## Errors and response handling
 
 Application failures use `application/problem+json`:
@@ -357,5 +402,6 @@ and stream limits. A graceful shutdown, network reset, or platform timeout can
 leave an unknown write outcome even if no structured response arrives.
 
 Implementation: [ingest handler](../internal/api/ingest.go),
-[query/stream handlers](../internal/api/query.go), [query shaping](../internal/query/query.go),
+[query/stream handlers](../internal/api/query.go), [dead-letter handlers](../internal/api/deadletters.go),
+[query shaping](../internal/query/query.go),
 [validation](../internal/telemetry/point.go), and [error adapter](../internal/httpx/response.go).

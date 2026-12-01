@@ -183,6 +183,128 @@ def verify_load(batches, ingest_urls, query_base, health_urls, request, inspect)
     print("PASS: load reconciliation " + json.dumps(report, sort_keys=True), flush=True)
 
 
+def verify_dead_letters(query_base, ingest_url, broker_base, aggregator_metrics, request, sql, total):
+    """Dead-letter a valid batch and a poison message for real, read them back, then replay."""
+    letters_url = query_base + "/v1/dead-letters"
+
+    def listing(key="a", suffix=""):
+        code, page, _ = request(letters_url + suffix, key=key)
+        require(code == 200, f"dead-letter listing failed: {code}: {page}")
+        return page
+
+    # An empty list is only evidence once the index says it is reading the queue.
+    def reading():
+        checked = listing()["summary"].get("checked_at")
+        return bool(checked) and (dt.datetime.now(dt.timezone.utc)
+                                  - dt.datetime.fromisoformat(checked.replace("Z", "+00:00"))).total_seconds() < 60
+    wait_for("dead-letter index reports that it is reading the queue", reading)
+    require(listing()["dead_letters"] == [] and listing("b")["dead_letters"] == [],
+            "dead letters listed before anything was dead-lettered")
+    require(request(letters_url, key=None)[0] == 401, "unauthenticated dead-letter listing accepted")
+
+    def retried():
+        text = request(aggregator_metrics, raw=True)[1]
+        return sum(float(line.rsplit(" ", 1)[1]) for line in text.splitlines()
+                   if line.startswith("fluxgate_consume_messages_total{") and 'outcome="retried"' in line)
+
+    # Take the delivery ledger away from the aggregator. Every delivery of a
+    # valid batch now fails at the ledger lookup, as it would with storage
+    # unavailable, until the broker gives up and forwards it.
+    stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).isoformat()
+    body = {"points": [dict(metric="verify.deadletter", kind="counter", value=5, timestamp=stamp,
+                            labels=dict(source="replay"))]}
+    poison_batch = "poison-" + uuid.uuid4().hex
+    before = retried()
+    sql("REVOKE SELECT ON processed_batches FROM fluxgate_aggregator")
+    try:
+        code, accepted, _ = request(ingest_url, body, idem="dead-letter")
+        require(code == 202, f"dead-letter fixture was not accepted: {code}: {accepted}")
+        poison = {"messages": [{"data": base64.b64encode(b'{"schema_version":"99"}').decode(),
+                                "attributes": {"tenant_id": "tenant-a", "batch_id": poison_batch,
+                                               "request_id": "verify-poison", "point_count": "3"}}]}
+        require(request(broker_base + "/topics/telemetry-raw:publish", poison)[0] == 200, "poison publication failed")
+        wait_for("the broker exhausted its delivery attempts", lambda: retried() - before >= 5, timeout=120)
+        require(total("verify.deadletter") == 0, "a batch that could not be committed is in the rollups")
+    finally:
+        sql("GRANT SELECT ON processed_batches TO fluxgate_aggregator")
+
+    # The index could not write either while the ledger was unreadable. Its
+    # messages stayed queued, and it catches up by itself.
+    def indexed():
+        found = {d["reason"]: d for d in listing()["dead_letters"]}
+        return found if len(found) == 2 else None
+    wait_for("both dead letters indexed", lambda: indexed() is not None, timeout=180)
+    found = indexed()
+    exhausted, unreadable = found["delivery_exhausted"], found["invalid_envelope"]
+    require(exhausted["batch_id"] == accepted["batch_id"] and exhausted["state"] == "open"
+            and exhausted["points"] == 1 and exhausted["windows"] == 1 and exhausted["windows_committed"] == 0
+            and exhausted["delivery_attempts"] == 5
+            and exhausted["metrics"] == [dict(metric="verify.deadletter", kind="counter", points=1)],
+            f"valid dead letter misdescribed: {exhausted}")
+    require(unreadable["batch_id"] == poison_batch and unreadable["request_id"] == "verify-poison"
+            and unreadable["state"] == "open" and unreadable["windows"] == 0 and unreadable["points"] == 3
+            and "schema version" in unreadable["detail"], f"poison dead letter misdescribed: {unreadable}")
+    summary = listing()["summary"]
+    require(summary["open"] == 2 and summary["resolved"] == 0 and summary["open_unreadable"] == 1,
+            f"dead-letter summary wrong: {summary}")
+
+    code, detail, _ = request(f"{letters_url}/{exhausted['id']}")
+    require(code == 200 and detail["sample"][0]["value"] == 5 and detail["sample"][0]["labels"] == {"source": "replay"}
+            and [w["committed"] for w in detail["window_list"]] == [False], f"dead-letter detail wrong: {code}: {detail}")
+    code, detail, _ = request(f"{letters_url}/{unreadable['id']}")
+    require(code == 200 and detail["raw_preview"] == '{"schema_version":"99"}' and detail["sample"] == [],
+            f"poison detail wrong: {code}: {detail}")
+
+    # Another tenant sees neither the list nor an entry it somehow knows the ID of.
+    require(listing("b")["dead_letters"] == [] and listing("b")["summary"]["open"] == 0, "dead letters crossed tenants")
+    require(request(f"{letters_url}/{exhausted['id']}", key="b")[0] == 404, "dead letter readable by another tenant")
+    require(len(listing(suffix="?limit=1")["dead_letters"]) == 1 and listing(suffix="?limit=1").get("next_cursor"),
+            "dead-letter listing did not page")
+    paged = listing(suffix="?limit=1&cursor=" + listing(suffix="?limit=1")["next_cursor"])
+    require(len(paged["dead_letters"]) == 1 and "next_cursor" not in paged
+            and paged["dead_letters"][0]["id"] != listing(suffix="?limit=1")["dead_letters"][0]["id"],
+            "dead-letter cursor repeated or skipped an entry")
+    require(request(letters_url + "?state=lost")[0] == 422, "invalid dead-letter state accepted")
+
+    # Replay as the runbook does: take the original message from the inspection
+    # subscription, republish it unchanged under its own identity, acknowledge it.
+    inspect_base = broker_base + "/subscriptions/telemetry-dlq-inspect"
+    original = None
+
+    def pulled():
+        nonlocal original
+        _, batch, _ = request(inspect_base + ":pull", {"maxMessages": 10, "returnImmediately": True})
+        for received in batch.get("receivedMessages", []):
+            if received["message"].get("attributes", {}).get("batch_id") == accepted["batch_id"]:
+                original = received
+        return original is not None
+    wait_for("the original message in the inspection subscription", pulled)
+    attributes = {key: value for key, value in original["message"]["attributes"].items()
+                  if not key.startswith("CloudPubSubDeadLetter")}
+    require(original["message"]["attributes"].get("CloudPubSubDeadLetterSourceDeliveryCount") == "5",
+            "the broker did not record its delivery attempts")
+    replay = {"messages": [{"data": original["message"]["data"], "attributes": attributes}]}
+    require(request(broker_base + "/topics/telemetry-raw:publish", replay)[0] == 200, "replay publication failed")
+    require(request(inspect_base + ":acknowledge", {"ackIds": [original["ackId"]]})[0] == 200,
+            "acknowledging the replayed dead letter failed")
+
+    wait_for("the replayed batch counted exactly once", lambda: total("verify.deadletter") == 5, timeout=120)
+
+    def resolved():
+        entry = next(d for d in listing()["dead_letters"] if d["id"] == exhausted["id"])
+        return entry["state"] == "resolved" and entry["windows_committed"] == 1 and "resolved_at" in entry
+    wait_for("the replayed dead letter resolved from the ledger", resolved, timeout=60)
+    summary = listing()["summary"]
+    require(summary["open"] == 1 and summary["resolved"] == 1 and summary["open_unreadable"] == 1,
+            f"dead-letter summary wrong after replay: {summary}")
+    require([d["id"] for d in listing(suffix="?state=open")["dead_letters"]] == [unreadable["id"]]
+            and [d["id"] for d in listing(suffix="?state=resolved")["dead_letters"]] == [exhausted["id"]],
+            "dead-letter state filter wrong after replay")
+    require(total("verify.deadletter") == 5, "replay was counted more than once")
+    print("PASS: a valid batch and a poison message dead-lettered by the broker, indexed under restricted roles, "
+          "tenant-isolated, replayed from the inspection subscription and resolved from the ledger", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-build", action="store_true")
@@ -329,6 +451,9 @@ def main():
         require(total("verify.load", "b") == 0, "tenant isolation failed")
         print("PASS: auth, 40 concurrent requests, cross-replica/restart retries, exact totals and tenant isolation", flush=True)
 
+        verify_dead_letters(base_url(reader), ingest_urls[0], base_url(broker, 8085) + "/v1/projects/fluxgate-test",
+                            base_url(aggregator) + "/metrics", request, sql, total)
+
         if args.load_batches:
             def inspect(name):
                 info = json.loads(command("docker", "inspect", name))[0]
@@ -400,7 +525,8 @@ def main():
         # separate staging exercises; this proves the application's restore path.
         command("docker", "stop", "-t", "10", first, second, aggregator, reader)
         tables = ("rollups", "rollups_archive", "processed_batches", "ingest_requests",
-                  "tenant_revisions", "tenant_quota_buckets", "schema_migrations")
+                  "tenant_revisions", "tenant_quota_buckets", "dead_letters",
+                  "dead_letter_index_status", "schema_migrations")
 
         def fingerprint(table, database="fluxgate"):
             return sql("SELECT md5(COALESCE(string_agg(to_jsonb(t)::text,'' "
