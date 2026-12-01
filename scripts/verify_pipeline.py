@@ -147,6 +147,23 @@ def verify_load(batches, ingest_urls, query_base, health_urls, request, inspect)
 
         wait_for("every load series and aggregate reconciled", reconcile, timeout=120)
         elapsed = time.monotonic() - started
+
+        # The same reads, stepped. Every load point shares one window, so a
+        # bucket merged in the database must equal it exactly -- through the
+        # packaged query service, under its restricted role.
+        for kind in kinds:
+            aggs = ("count", "sum", "min", "max", "last") + (("p50", "p99") if kind == "histogram" else ())
+            for agg in aggs:
+                base_url_ = f"{query_base}/v1/query?from=-1h&metric=verify.pressure.{kind}&agg={agg}"
+                code, plain, _ = request(base_url_)
+                require(code == 200, f"unstepped {kind} {agg} failed: {code}")
+                code, stepped, _ = request(base_url_ + "&step=1h")
+                require(code == 200 and stepped.get("step") == "1h" and not stepped.get("warnings"),
+                        f"stepped {kind} {agg} failed: {code} {stepped}")
+                values = lambda result: {s["labels"]["host"]: [p["v"] for p in s["points"]]
+                                         for s in result["series"]}
+                require(values(plain) == values(stepped),
+                        f"stepped {kind} {agg} disagrees with the stored windows it merged")
     finally:
         stopped.set()
         monitor.join(timeout=65)

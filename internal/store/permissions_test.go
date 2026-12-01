@@ -56,6 +56,7 @@ func TestRuntimeDatabasePermissions(t *testing.T) {
 		allowed   bool
 	}{
 		{"fluxgate_query", "SELECT * FROM rollups LIMIT 1", true},
+		{"fluxgate_query", "SELECT fluxgate_bucket_sum(buckets) FROM rollups WHERE false", true},
 		{"fluxgate_query", "DELETE FROM rollups WHERE false", false},
 		{"fluxgate_query", "SELECT * FROM ingest_requests LIMIT 1", false},
 		{"fluxgate_query", "SELECT * FROM processed_batches LIMIT 1", false},

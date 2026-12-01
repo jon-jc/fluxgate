@@ -359,6 +359,11 @@ type StoredRollup struct {
 	// Revision is the tenant commit revision that last wrote the row. Only the
 	// live tail reads it; other reads leave it zero.
 	Revision int64
+	// StoredWindow and Straddles describe a bucketed read: the widest stored
+	// window merged into this bucket, and whether any of them extended past
+	// the bucket's end. Zero for reads of stored windows.
+	StoredWindow time.Duration
+	Straddles    bool
 }
 
 // Mean returns the arithmetic mean over the window.

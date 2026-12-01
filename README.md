@@ -272,6 +272,18 @@ curl -N -H 'Authorization: Bearer fxg_local_local-dev-secret' \
   'http://localhost:8082/v1/stream?metric=queue.depth'
 ```
 
+Long ranges take a `step`: `step=1h`, or `step=auto` to size one to the range
+(720 points or fewer per series). The database merges stored windows into
+epoch-aligned buckets — counts and sums add, extremes take the extreme, and
+histograms add bucket by bucket, so percentiles over a bucket use all of its
+observations. Without a step, a month of one-minute windows of even one
+histogram series exceeds the read budget; with `step=auto` it is 372 points.
+
+```sh
+curl -sS -H 'Authorization: Bearer fxg_local_local-dev-secret' \
+  'http://localhost:8082/v1/query?metric=http.request.duration_ms&from=-744h&agg=p99&step=auto'
+```
+
 Percentiles require histogram data; unsupported percentile queries return
 warnings rather than fabricated values. Row/series limits set `truncated` when
 results are cut short. Reads that exceed the materialization byte budget return
@@ -308,6 +320,8 @@ The check covers:
 - Sixteen concurrent clients submitting 500-point batches, with every batch
   replayed through the other replica. All 600 series reconcile count, sum, min,
   max, and last across counter, gauge, and histogram data.
+  Stepped reads, including histogram percentiles, return exactly the totals
+  of the windows they merge.
 - Rate/concurrency backpressure, liveness during load, sampled resident memory,
   and container restart/OOM status. APIs have 512 MiB limits; the aggregator has
   1 GiB. Services run as nonroot with read-only filesystems and dropped capabilities.
@@ -539,7 +553,7 @@ packaged verification described above.
 
 [Fuzzing](.github/workflows/fuzz.yml) runs nightly across envelope parsing,
 query parsing, label identity, window boundaries, credentials, key documents,
-point validation, and stream resume positions. Committed seeds and crash reproducers run with ordinary
+point validation, stream resume positions, and query steps. Committed seeds and crash reproducers run with ordinary
 tests on every PR. To fuzz one boundary locally:
 
 ```sh

@@ -46,3 +46,12 @@ SLO guarantee. See the [current layout](../architecture.md#histograms).
 The vector length is validated on read, but a same-length change to boundaries
 would not be detected. Any layout change needs an explicit versioned migration;
 do not reinterpret existing vectors under new constants.
+
+**Update, December 2026: the merge is now load-bearing.** Stepped queries
+(`/v1/query?step=…`) merge windows into coarser buckets inside PostgreSQL, and
+percentiles over a bucket come from histograms added element by element with
+the `fluxgate_bucket_sum` aggregate (migration 0009). An adaptive sketch would
+have needed its library at read time and could not have done this in SQL. A
+month of one-minute windows of a single histogram series exceeds the read budget
+when read window by window; at `step=auto` it is 372 merged points. A layout
+change would now also have to keep merged vectors comparable across the change.

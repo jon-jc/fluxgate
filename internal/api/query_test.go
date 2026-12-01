@@ -666,3 +666,32 @@ func TestQueryRouterRejectsWrongMethod(t *testing.T) {
 		t.Errorf("Allow = %q, want it to list GET", allow)
 	}
 }
+
+// A step travels from the URL to the store, widens the range to whole buckets,
+// and comes back in the response so a caller using step=auto learns what it
+// got.
+func TestQueryStepReachesTheStoreAndIsEchoed(t *testing.T) {
+	h := newQueryHarness(t)
+	rec := h.get(t, "/v1/query?metric=cpu.util&from=-24h&step=auto")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+	f := h.reader.filter()
+	if f.Step != 2*time.Minute {
+		t.Fatalf("store asked for step %s, want 2m", f.Step)
+	}
+	if f.From.UnixNano()%int64(f.Step) != 0 || f.To.UnixNano()%int64(f.Step) != 0 {
+		t.Fatalf("range %s..%s not aligned to the step", f.From, f.To)
+	}
+	var body struct {
+		Step string `json:"step"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Step != "2m" {
+		t.Fatalf("step echoed as %q (%v): %s", body.Step, err, rec.Body)
+	}
+
+	if rec := h.get(t, "/v1/query?metric=cpu.util&step=1ms"); rec.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(rec.Body.String(), `"step"`) {
+		t.Fatalf("invalid step: %d %s", rec.Code, rec.Body)
+	}
+}

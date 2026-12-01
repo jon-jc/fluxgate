@@ -265,6 +265,29 @@ paths:
             labelled `agg` would otherwise be unqueryable.
           schema:
             type: string
+        - name: step
+          in: query
+          description: |
+            Width of each returned point: a duration such as `5m` or `1h`
+            (whole seconds, at most `24h`), or `auto`. Omit it to read stored
+            windows as they are.
+
+            Stored windows are merged into buckets inside the database: counts
+            and sums add, minimum and maximum take the extreme, `last` is the
+            value with the latest event, and histograms add bucket by bucket,
+            so percentiles over a bucket are computed from all of its
+            observations. Buckets are multiples of the step since the Unix
+            epoch, so they do not move when a chart pans, and the range is
+            widened outward to whole buckets so neither edge reports a partial
+            total. `auto` chooses the finest of 1m, 2m, 5m, 10m, 15m, 30m, 1h,
+            2h, 3h, 6h, 12h and 24h that keeps a series at or under 720 points.
+
+            Use a step that is a multiple of the stored window size (one minute
+            by default). Otherwise each window is counted in the bucket
+            containing its start, and the response carries a warning saying so.
+          schema:
+            type: string
+            examples: [auto, 5m, 1h]
       responses:
         '200':
           description: The matching series.
@@ -278,7 +301,7 @@ paths:
           description: Capacity exhausted; respect Retry-After before retrying.
           $ref: '#/components/responses/Problem'
         '422':
-          description: A parameter was invalid or the read exceeded its byte budget. Narrow the time range or add label filters for an oversized result.
+          description: A parameter was invalid or the read exceeded its byte budget. For an oversized result, use a coarser step (step=auto), narrow the time range, or add label filters.
           $ref: '#/components/responses/Problem'
         '504':
           description: The query exceeded its processing deadline.
@@ -653,6 +676,13 @@ components:
         to:
           type: string
           format: date-time
+        step:
+          type: string
+          description: |
+            The width of each point when the query merged stored windows,
+            including the width `step=auto` chose. Absent when stored windows
+            were returned as they are. Points are bucket starts.
+          examples: [2m, 1h]
         series:
           type: array
           items:
