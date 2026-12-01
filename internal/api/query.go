@@ -145,6 +145,7 @@ func handleQuery(deps QueryDeps) httpx.Handler {
 			Aggregation: params.Get("agg"),
 			Labels:      labelFilters(params),
 			Now:         deps.now(),
+			Step:        params.Get("step"),
 		}, deps.Limits)
 
 		if len(violations) > 0 {
@@ -161,10 +162,14 @@ func handleQuery(deps QueryDeps) httpx.Handler {
 			To:       req.To,
 			Labels:   req.Labels,
 			Limit:    deps.Limits.MaxPoints + 1,
+			Step:     req.Step,
+			// Only a percentile reads histogram buckets.
+			OmitBuckets: !req.Aggregation.IsQuantile(),
 		})
 		if err != nil {
 			if errors.Is(err, store.ErrReadBudget) {
-				return httpx.Invalid("The query result is too large. Narrow the time range or add label filters.")
+				return httpx.Invalid("The query result is too large. Use a coarser step (step=auto sizes " +
+					"one to the range), narrow the time range, or add label filters.")
 			}
 			return httpx.Internal(fmt.Errorf("read rollups: %w", err))
 		}

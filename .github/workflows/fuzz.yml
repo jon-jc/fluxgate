@@ -79,7 +79,8 @@ jobs:
             FuzzVerify:./internal/auth \
             FuzzParseKeys:./internal/auth \
             FuzzValidatePoint:./internal/telemetry \
-            FuzzParseCursorToken:./internal/store
+            FuzzParseCursorToken:./internal/store \
+            FuzzParseStep:./internal/query
 
       # Only reproducers written tonight. Committed corpus files are already
       # in the repository and would make a stale fix look like a new finding.

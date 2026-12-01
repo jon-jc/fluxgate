@@ -98,6 +98,27 @@ type Request struct {
 	Aggregation Aggregation
 	Labels      map[string]string
 	MaxSeries   int
+	// Step is the width of each returned point. Zero returns stored windows.
+	Step time.Duration
+}
+
+// MaxStep bounds an explicit step. One point a day is the coarsest view a
+// month-long range needs, and a wider step would widen the outward-aligned
+// range past anything MaxRange anticipated.
+const MaxStep = 24 * time.Hour
+
+// AutoPoints is how many points per series step=auto aims for: enough to
+// draw a smooth line across a wide chart, few enough that a month of several
+// series stays far inside the response caps.
+const AutoPoints = 720
+
+// autoSteps are the widths step=auto chooses among: round numbers a person can
+// read off an axis, starting at the default window size so that a short range
+// is never merged more coarsely than it is stored.
+var autoSteps = []time.Duration{
+	time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute,
+	30 * time.Minute, time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour,
+	12 * time.Hour, 24 * time.Hour,
 }
 
 // Violation describes one rejected parameter, mirroring the domain's shape so
@@ -115,6 +136,8 @@ type Params struct {
 	Aggregation string
 	Labels      map[string]string
 	Now         time.Time
+	// Step is a duration such as "5m", "auto", or empty for stored windows.
+	Step string
 }
 
 // Parse validates raw parameters into a Request.
@@ -186,6 +209,15 @@ func Parse(tenantID string, p Params, limits Limits) (Request, []Violation) {
 		})
 	}
 
+	if step, ok := parseStep(p.Step, req.To.Sub(req.From), &violations); ok && step > 0 {
+		// Outward, so the first and last buckets are whole: a bucket clipped
+		// by the range would report a partial sum, and every chart would dip
+		// at both ends.
+		req.Step = step
+		req.From = floorTo(req.From, step)
+		req.To = floorTo(req.To.Add(step-time.Nanosecond), step)
+	}
+
 	for key, value := range p.Labels {
 		if msg := validateLabelKey(key); msg != "" {
 			violations = append(violations, Violation{
@@ -200,6 +232,61 @@ func Parse(tenantID string, p Params, limits Limits) (Request, []Violation) {
 	}
 
 	return req, violations
+}
+
+// parseStep resolves the step parameter. span is the requested range, which
+// step=auto sizes itself to.
+func parseStep(raw string, span time.Duration, violations *[]Violation) (time.Duration, bool) {
+	raw = strings.TrimSpace(raw)
+	switch {
+	case raw == "":
+		return 0, true
+	case strings.EqualFold(raw, "auto"):
+		for _, step := range autoSteps {
+			if span <= step*AutoPoints {
+				return step, true
+			}
+		}
+		return autoSteps[len(autoSteps)-1], true
+	}
+	step, err := time.ParseDuration(raw)
+	switch {
+	case err != nil:
+		*violations = append(*violations, Violation{Field: "step",
+			Message: fmt.Sprintf("%q is not a duration such as 5m or 1h, or auto", raw)})
+	case step < time.Second || step%time.Second != 0:
+		*violations = append(*violations, Violation{Field: "step",
+			Message: "must be a whole number of seconds, at least 1s"})
+	case step > MaxStep:
+		*violations = append(*violations, Violation{Field: "step",
+			Message: fmt.Sprintf("must be at most %s", FormatStep(MaxStep))})
+	default:
+		return step, true
+	}
+	return 0, false
+}
+
+// floorTo rounds t down to a multiple of step since the Unix epoch, the same
+// anchor the store buckets by, so query ranges and buckets line up exactly.
+func floorTo(t time.Time, step time.Duration) time.Time {
+	n := t.UnixNano()
+	q := n / int64(step)
+	if n < 0 && n%int64(step) != 0 {
+		q--
+	}
+	return time.Unix(0, q*int64(step)).UTC()
+}
+
+// FormatStep renders a step the way a person writes one: 5m, 1h, 1h30m.
+func FormatStep(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 func aggList() string {
@@ -297,12 +384,15 @@ type Series struct {
 
 // Result is the answer to a query.
 type Result struct {
-	Metric      string   `json:"metric"`
-	Kind        string   `json:"kind,omitempty"`
-	Aggregation string   `json:"aggregation"`
-	From        string   `json:"from"`
-	To          string   `json:"to"`
-	Series      []Series `json:"series"`
+	Metric      string `json:"metric"`
+	Kind        string `json:"kind,omitempty"`
+	Aggregation string `json:"aggregation"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	// Step echoes the resolved width of each point when the query merged
+	// stored windows, including the width step=auto chose.
+	Step   string   `json:"step,omitempty"`
+	Series []Series `json:"series"`
 	// Truncated reports that the result was cut short by a limit, so a caller
 	// can tell an incomplete answer from an empty one.
 	Truncated bool `json:"truncated,omitempty"`
@@ -324,6 +414,9 @@ func Build(req Request, rollups []store.StoredRollup, limits Limits) Result {
 		To:          req.To.UTC().Format(time.RFC3339),
 		Series:      []Series{},
 	}
+	if req.Step > 0 {
+		result.Step = FormatStep(req.Step)
+	}
 
 	type group struct {
 		kind   string
@@ -336,6 +429,9 @@ func Build(req Request, rollups []store.StoredRollup, limits Limits) Result {
 		order            []string
 		total            int
 		missingHistogram bool
+		// straddled is the stored window size of a bucket some window spilled
+		// out of, when the step is not a multiple of it.
+		straddled time.Duration
 	)
 
 	for i := range rollups {
@@ -344,6 +440,10 @@ func Build(req Request, rollups []store.StoredRollup, limits Limits) Result {
 			result.Kind = r.Kind
 		} else if result.Kind != r.Kind {
 			result.Kind = "mixed"
+		}
+
+		if r.Straddles && straddled == 0 {
+			straddled = r.StoredWindow
 		}
 
 		value, ok := extract(r, req.Aggregation)
@@ -377,6 +477,13 @@ func Build(req Request, rollups []store.StoredRollup, limits Limits) Result {
 
 		g.points = append(g.points, Point{Timestamp: r.WindowStart.UTC(), Value: value})
 		total++
+	}
+
+	if straddled > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf(
+			"stored windows are %s, which does not divide the %s step; each window is counted in the "+
+				"bucket containing its start, so use a step that is a multiple of %s for exact buckets",
+			FormatStep(straddled), FormatStep(req.Step), FormatStep(straddled)))
 	}
 
 	if missingHistogram && req.Aggregation.IsQuantile() {

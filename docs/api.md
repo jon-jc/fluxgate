@@ -160,11 +160,12 @@ curl -sS -H "Authorization: Bearer $FLUXGATE_API_KEY" \
 | `from` | RFC 3339 or negative Go duration relative to resolved `to`; defaults to one hour before `to` |
 | `agg` | `sum`, `count`, `avg` (default), `min`, `max`, `last`, `p50`, `p90`, `p95`, `p99` |
 | `label.<key>` | Exact-match filter; all supplied labels must match; extra stored labels are allowed |
+| `step` | Optional point width: a Go duration in whole seconds up to `24h` (`5m`, `1h`), or `auto`; omit for stored windows |
 
 Use durations such as `-15m` or `-24h`; `-1d` is not a Go duration. Encode label
 values as URL query values. Repeating a parameter uses its first value; avoid
-duplicate keys. There is no regex matching, group-by, step/resampling, rate
-function, or pagination cursor.
+duplicate keys. There is no regex matching, group-by, rate function, or
+pagination cursor.
 
 The interval is **`[from, to)` on window starts**. A window starting before `from`
 is excluded even if some of its observations fall after `from`. A matching window
@@ -192,8 +193,38 @@ Default bounds are 744 hours, 500 series, and 50,000 returned points. Series/poi
 limits return `200` with `truncated: true`; do not treat that as a complete total.
 The underlying scan favors newest windows before response sorting. An additional
 8 MiB materialized-read budget returns `422`; it is an internal allocation budget,
-not a promised maximum HTTP content length. Narrow the time range and add labels
-to obtain complete results.
+not a promised maximum HTTP content length. Use a coarser `step` (`step=auto`),
+narrow the time range, or add labels to obtain complete results.
+
+### Long ranges and `step`
+
+A month of one-minute windows is 43,200 points per series — past the point cap
+for any metric with two series, and past the read budget for even one histogram
+series. `step` merges stored windows into coarser buckets **inside the database**
+and returns one point per bucket:
+
+| Statistic | Merged as |
+| --- | --- |
+| `count`, `sum` | Added |
+| `min`, `max` | Smallest and largest |
+| `avg` | Merged sum over merged count — not an average of averages |
+| `last` | The value with the latest event timestamp; the larger on a tie |
+| `p50`–`p99` | Histogram buckets added bucket by bucket, then estimated, so a percentile reflects every observation in the bucket |
+
+Buckets are multiples of the step since the Unix epoch, so the same instant lands
+in the same bucket however a chart is panned. The requested range is widened
+outward to whole buckets, so neither edge reports a partial total, and the
+response's `from`/`to` show the widened range. `step=auto` picks the finest of
+1m, 2m, 5m, 10m, 15m, 30m, 1h, 2h, 3h, 6h, 12h and 24h that keeps each series at
+720 points or fewer, and the response's `step` reports the choice.
+
+Choose a step that is a multiple of the stored window size (`AGGREGATOR_WINDOW_SIZE`,
+one minute by default). A window that crosses a bucket boundary is counted in the
+bucket containing its start, and the response warns with the window size to use.
+
+Queries that do not ask for a percentile never fetch histogram buckets, stepped
+or not, so `sum`/`count`/`avg`/`min`/`max`/`last` reads of histogram metrics cost
+a fraction of the budget a percentile read does.
 
 ## Discovery
 

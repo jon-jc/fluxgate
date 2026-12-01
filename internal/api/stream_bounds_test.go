@@ -85,7 +85,7 @@ func TestQueryBudgetGivesActionableClientError(t *testing.T) {
 	h := newQueryHarness(t)
 	h.reader.err = store.ErrReadBudget
 	response := h.get(t, "/v1/query?metric=cpu.util")
-	if response.Code != 422 || !strings.Contains(response.Body.String(), "Narrow the time range") {
+	if body := response.Body.String(); response.Code != 422 || !strings.Contains(body, "step=auto") || !strings.Contains(body, "narrow the time range") {
 		t.Fatalf("budget response: %d %s", response.Code, response.Body.String())
 	}
 }
