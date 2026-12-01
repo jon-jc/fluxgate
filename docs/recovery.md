@@ -117,7 +117,9 @@ production RPO/RTO.
    [Terraform recovery guide](../deploy/terraform/README.md#release-checks-requiring-a-real-staging-project)
    and Google's [Pub/Sub replay guide](https://docs.cloud.google.com/pubsub/docs/replay-overview)
    for retention requirements and eventual seek consistency.
-3. Restore all five tables consistently and provision runtime grants. Reconcile
+3. Restore all application tables consistently -- rollups, the hourly archive,
+   the delivery ledger, retry reservations, tenant revisions, quota buckets and
+   migration records -- and provision runtime grants. Reconcile
    the restored ledger horizon with the chosen replay interval before starting
    consumers. Publication time used for seek is different from metric event time.
 4. Recover missing HTTP retry reservations or coordinate affected clients so

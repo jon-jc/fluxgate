@@ -62,6 +62,8 @@ func (db *DB) ProvisionRuntimeRoles(ctx context.Context) error {
 		GRANT UPDATE (expires_at) ON ingest_requests TO fluxgate_aggregator;
 		GRANT UPDATE (processed_at) ON processed_batches TO fluxgate_aggregator;
 		GRANT SELECT ON rollups TO fluxgate_query;
+		GRANT SELECT, INSERT, UPDATE, DELETE ON rollups_archive TO fluxgate_aggregator;
+		GRANT SELECT ON rollups_archive TO fluxgate_query;
 		GRANT SELECT ON tenant_revisions TO fluxgate_query;
 	`)
 	if err != nil {

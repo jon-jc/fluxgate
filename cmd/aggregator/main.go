@@ -328,16 +328,28 @@ func prune(ctx context.Context, db *store.DB, cfg config.Config, logger *slog.Lo
 				continue
 			}
 
-			rollups, err := db.PruneRollups(ctx, cfg.Aggregator.RollupRetention)
+			// With an archive, expired windows become hours rather than being
+			// deleted; without one, retention deletes them as it always has.
+			var rollups, archive int64
+			if cfg.Aggregator.ArchiveRetention > 0 {
+				rollups, err = db.CompactRollups(ctx, cfg.Aggregator.RollupRetention)
+				if err == nil {
+					archive, err = db.PruneArchive(ctx, cfg.Aggregator.ArchiveRetention)
+				}
+			} else {
+				rollups, err = db.PruneRollups(ctx, cfg.Aggregator.RollupRetention)
+			}
 			if err != nil {
-				logger.Error("pruning rollups failed", slog.Any("error", err))
+				logger.Error("rollup retention failed", slog.Any("error", err))
 				continue
 			}
 
-			if ledger > 0 || rollups > 0 {
+			if ledger > 0 || rollups > 0 || archive > 0 {
 				logger.Info("retention applied",
 					slog.Int64("ledger_rows", ledger),
-					slog.Int64("rollup_rows", rollups))
+					slog.Int64("rollup_rows", rollups),
+					slog.Bool("archived", cfg.Aggregator.ArchiveRetention > 0),
+					slog.Int64("archive_rows_expired", archive))
 			}
 		}
 	}

@@ -106,6 +106,7 @@ and rerun runtime-role provisioning whenever grants change.
 | 0007 | Correct `window_end` retention index; can block writes, so schedule maintenance |
 | 0008 | Tenant-wide quota buckets; additive, safe with running services. Rerun runtime-role provisioning before ingest uses tenant scope |
 | 0009 | `fluxgate_bucket_sum` aggregate for stepped queries; additive, and executable by the query role without new grants |
+| 0010 | Hourly `rollups_archive`; additive. Rerun runtime-role provisioning before deploying aggregators, which compact into it, and query services, which read it |
 
 Existing Terraform deployments may need state moves/imports for the service
 resource addresses; see the [upgrade procedure](../deploy/terraform/README.md#upgrades-and-rollback).

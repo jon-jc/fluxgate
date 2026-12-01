@@ -20,3 +20,4 @@ directory depends entirely on every entry being worth reading.
 | [0006](0006-separate-read-and-write-services.md) | Separate read and write services | Accepted |
 | [0007](0007-deferred-alerting.md) | Alerting deferred | Accepted |
 | [0008](0008-tenant-wide-quotas-by-leasing.md) | Tenant-wide rate limits by leasing from a shared bucket | Accepted |
+| [0009](0009-tiered-retention-by-compaction.md) | Tiered retention by compacting expired windows into hours | Accepted |

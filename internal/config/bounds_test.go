@@ -16,7 +16,8 @@ func TestRejectUnsafeRuntimeBounds(t *testing.T) {
 		"QUERY_STREAM_MAX_CONCURRENT": "0", "QUERY_DEFAULT_RANGE": "0s",
 		"QUERY_STREAM_RESUME_REVISIONS": "0",
 		"RATE_LIMIT_LEASE":              "5ms", "RATE_LIMIT_SCOPE": "global",
-		"AGGREGATOR_CONCURRENCY": "0", "AGGREGATOR_IDLE_TIMEOUT": "0s",
+		"ROLLUP_ARCHIVE_RETENTION": "-1h",
+		"AGGREGATOR_CONCURRENCY":   "0", "AGGREGATOR_IDLE_TIMEOUT": "0s",
 		"AGGREGATOR_STORAGE_TIMEOUT":   "0s",
 		"AGGREGATOR_FLUSH_CONCURRENCY": "0",
 		"AGGREGATOR_WINDOW_SIZE":       "1.000000001s", "AGGREGATOR_MAX_OUTSTANDING_MESSAGES": "0",
@@ -64,6 +65,41 @@ func TestRateLimitScopeFollowsTheDatabase(t *testing.T) {
 			}
 			if cfg.Ingest.RateLimitScope != tc.want {
 				t.Fatalf("scope = %q, want %q", cfg.Ingest.RateLimitScope, tc.want)
+			}
+		})
+	}
+}
+
+// The archive must outlive full-resolution retention, and the stored window must
+// divide an hour so every archived hour holds whole windows.
+func TestArchiveRetentionRelationships(t *testing.T) {
+	required := map[string]string{"DATABASE_URL": "postgres://db/test", "PUBSUB_ENABLED": "true", "GCP_PROJECT_ID": "test"}
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		ok     bool
+	}{
+		{"defaults", map[string]string{}, true},
+		{"disabled", map[string]string{"ROLLUP_ARCHIVE_RETENTION": "0s"}, true},
+		{"not longer than rollups", map[string]string{"ROLLUP_RETENTION": "720h", "ROLLUP_ARCHIVE_RETENTION": "720h"}, false},
+		{"window does not divide an hour", map[string]string{"AGGREGATOR_WINDOW_SIZE": "7m"}, false},
+		{"window that divides an hour", map[string]string{"AGGREGATOR_WINDOW_SIZE": "5m"}, true},
+		{"odd window with the archive off", map[string]string{"AGGREGATOR_WINDOW_SIZE": "7m", "ROLLUP_ARCHIVE_RETENTION": "0s"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{}
+			for k, v := range required {
+				values[k] = v
+			}
+			for k, v := range tc.values {
+				values[k] = v
+			}
+			_, err := load(env(values), "test", Requirements{Database: true, Aggregator: true, PubSub: true})
+			if tc.ok && err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if !tc.ok && (err == nil || !strings.Contains(err.Error(), "ROLLUP_ARCHIVE_RETENTION")) {
+				t.Fatalf("want a ROLLUP_ARCHIVE_RETENTION rejection, got %v", err)
 			}
 		})
 	}
