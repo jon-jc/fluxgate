@@ -52,6 +52,16 @@ resource "google_pubsub_subscription_iam_member" "aggregator_subscriber" {
   project      = var.project_id
 }
 
+# Read access to its own copy of the dead-letter topic, and to nothing else
+# there: the aggregator can describe a dead letter, and still cannot publish,
+# replay, or acknowledge anything on the inspection subscription.
+resource "google_pubsub_subscription_iam_member" "aggregator_dead_letter_index" {
+  subscription = google_pubsub_subscription.dead_letter_index.name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:${google_service_account.aggregator.email}"
+  project      = var.project_id
+}
+
 resource "google_project_iam_member" "aggregator_sql_client" {
   project = var.project_id
   role    = "roles/cloudsql.client"

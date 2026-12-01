@@ -144,7 +144,7 @@ jobs:
           PUBSUB_EMULATOR_HOST: localhost:8681
           TEST_DATABASE_URL: postgres://fluxgate:fluxgate@localhost:5432/fluxgate?sslmode=disable
         run: |
-          go test -race -count=1 -timeout 15m             ./internal/pubsubx/... ./internal/store/... ./internal/aggregator/...
+          go test -race -count=1 -timeout 15m             ./internal/pubsubx/... ./internal/store/... ./internal/aggregator/... ./internal/deadletter/...
 
       # A skip here would mean the integration tests silently stopped running,
       # which is worse than them failing: the suite would go green while
@@ -154,7 +154,7 @@ jobs:
           PUBSUB_EMULATOR_HOST: localhost:8681
           TEST_DATABASE_URL: postgres://fluxgate:fluxgate@localhost:5432/fluxgate?sslmode=disable
         run: |
-          output=$(go test -count=1 -v             -run 'TestPublishAndReceive|TestFlushAndQuery'             ./internal/pubsubx/... ./internal/store/...)
+          output=$(go test -count=1 -v             -run 'TestPublishAndReceive|TestFlushAndQuery|TestDeadLettersReachTheIndex'             ./internal/pubsubx/... ./internal/store/... ./internal/deadletter/...)
           echo "$output"
           if echo "$output" | grep -q "SKIP"; then
             echo "::error::integration tests were skipped; a dependency was not detected"

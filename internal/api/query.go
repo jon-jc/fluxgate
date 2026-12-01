@@ -34,6 +34,8 @@ type Reader interface {
 type QueryDeps struct {
 	// Reader supplies stored rollups.
 	Reader Reader
+	// DeadLetters supplies the index of the dead-letter queue.
+	DeadLetters DeadLetterReader
 	// Limits bound what one query may ask for.
 	Limits query.Limits
 	// Stream configures the live tail.

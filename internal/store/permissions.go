@@ -65,6 +65,11 @@ func (db *DB) ProvisionRuntimeRoles(ctx context.Context) error {
 		GRANT SELECT, INSERT, UPDATE, DELETE ON rollups_archive TO fluxgate_aggregator;
 		GRANT SELECT ON rollups_archive TO fluxgate_query;
 		GRANT SELECT ON tenant_revisions TO fluxgate_query;
+		-- The dead-letter index: written, reconciled against the ledger and
+		-- expired by the aggregator, and only ever read by the query service.
+		GRANT SELECT, INSERT, UPDATE, DELETE ON dead_letters TO fluxgate_aggregator;
+		GRANT SELECT, INSERT, UPDATE ON dead_letter_index_status TO fluxgate_aggregator;
+		GRANT SELECT ON dead_letters, dead_letter_index_status TO fluxgate_query;
 	`)
 	if err != nil {
 		return fmt.Errorf("grant runtime permissions: %w", err)

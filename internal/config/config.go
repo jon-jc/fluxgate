@@ -221,6 +221,12 @@ type PubSubConfig struct {
 	DeadLetterTopic string
 	// AggregatorSubscription is the working subscription on RawTopic.
 	AggregatorSubscription string
+	// DeadLetterIndexSubscription is the aggregator's own subscription on
+	// DeadLetterTopic, from which it indexes dead letters so the query API can
+	// serve them. Empty disables the index and nothing else: it is separate
+	// from the inspection subscription an operator replays from, which the
+	// services never read.
+	DeadLetterIndexSubscription string
 
 	// PublishTimeout bounds a single publish including client-side retries.
 	PublishTimeout time.Duration
@@ -444,6 +450,10 @@ func load(lookup lookupFunc, service string, req Requirements) (Config, error) {
 			RawTopic:               l.str("PUBSUB_TOPIC_RAW", "telemetry-raw"),
 			DeadLetterTopic:        l.str("PUBSUB_TOPIC_DLQ", "telemetry-dlq"),
 			AggregatorSubscription: l.str("PUBSUB_SUBSCRIPTION_AGGREGATOR", "telemetry-aggregator"),
+			// On by default only where the bootstrap creates the subscription.
+			// A deployed aggregator indexes dead letters once Terraform has
+			// created its subscription and named it here.
+			DeadLetterIndexSubscription: l.str("PUBSUB_SUBSCRIPTION_DLQ_INDEX", defaultDeadLetterIndex(emulator)),
 
 			PublishTimeout:         l.duration("PUBSUB_PUBLISH_TIMEOUT", 10*time.Second),
 			BatchDelay:             l.duration("PUBSUB_BATCH_DELAY", 10*time.Millisecond),
@@ -647,6 +657,15 @@ func (c Config) validateRuntimeBounds(l *loader) {
 	if c.Ingest.IdempotencyTTL > 7*24*time.Hour {
 		l.reject("IDEMPOTENCY_TTL", "must not exceed 168h; align the delivery ledger retention with this horizon")
 	}
+}
+
+// defaultDeadLetterIndex names the index subscription wherever an emulator is
+// in play, since that is where the bootstrap will create it.
+func defaultDeadLetterIndex(emulator string) string {
+	if emulator == "" {
+		return ""
+	}
+	return "telemetry-dlq-index"
 }
 
 // defaultSampleRatio trades completeness for cost by tier.

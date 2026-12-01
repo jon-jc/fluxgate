@@ -39,7 +39,7 @@ and tests images but does not publish a release or deploy services automatically
 | Query | Public Cloud Run invocation; application bearer key; 1 CPU / 512 MiB; CPU always allocated for live streams |
 | Migrate | Separate Cloud Run job/identity with owner credential; operator executes it |
 | PostgreSQL | Private Cloud SQL, per-service login secrets, backups/PITR configuration, runtime permission checks |
-| Pub/Sub | Raw topic, worker subscription, dead-letter topic and inspection subscription |
+| Pub/Sub | Raw topic, worker subscription, dead-letter topic, inspection subscription, and the aggregator's dead-letter index subscription |
 | Observability | Native infrastructure alerts; optional external OTLP collector; private application scraping needs separate setup |
 
 The Cloud Run request concurrency settings (ingest 80, query 40) are platform
@@ -107,6 +107,7 @@ and rerun runtime-role provisioning whenever grants change.
 | 0008 | Tenant-wide quota buckets; additive, safe with running services. Rerun runtime-role provisioning before ingest uses tenant scope |
 | 0009 | `fluxgate_bucket_sum` aggregate for stepped queries; additive, and executable by the query role without new grants |
 | 0010 | Hourly `rollups_archive`; additive. Rerun runtime-role provisioning before deploying aggregators, which compact into it, and query services, which read it |
+| 0011 | `dead_letters` and `dead_letter_index_status`; additive. Rerun runtime-role provisioning before deploying query services, whose dead-letter routes read them. An aggregator without the grants or its index subscription keeps running and retries the index |
 
 Existing Terraform deployments may need state moves/imports for the service
 resource addresses; see the [upgrade procedure](../deploy/terraform/README.md#upgrades-and-rollback).

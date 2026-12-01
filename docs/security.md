@@ -126,8 +126,8 @@ can return `503` even when a tenant has tokens available.
 | Identity | Boundary |
 | --- | --- |
 | Ingest runtime | Publish raw batches; read/insert/update HTTP retry reservations; lease from tenant quota buckets |
-| Aggregator runtime | Consume subscription; claim deliveries, write rollups/revisions, compact expired windows into the archive, prune retained data |
-| Query runtime | Read rollups, the hourly archive and tenant revisions |
+| Aggregator runtime | Consume subscription; claim deliveries, write rollups/revisions, compact expired windows into the archive, prune retained data. Read its own subscription on the dead-letter topic and write the dead-letter index; it cannot publish, replay, or read the inspection subscription |
+| Query runtime | Read rollups, the hourly archive, tenant revisions and the dead-letter index. No Pub/Sub access |
 | Migration identity | Own schema, apply migrations, provision runtime database grants |
 
 Each cloud service has a separate service account and database URL secret. The

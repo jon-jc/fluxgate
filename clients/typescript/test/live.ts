@@ -5,8 +5,9 @@
 //
 // It proves what the unit tests can only assume: that the server replays a
 // retried batch instead of counting it twice, refuses a reused key, and lets a
-// stream resume across a disconnect without losing a change, and that the
-// stream's payload matches the StreamRollup schema the types come from.
+// stream resume across a disconnect without losing a change, that the
+// stream's payload matches the StreamRollup schema the types come from, and
+// that the dead-letter queue is being read, so an empty list means none.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ConflictError, FluxgateClient, type LiveStream, type StreamEvent, type StreamRollup } from "../src/index.ts";
@@ -100,4 +101,19 @@ test("the client against running services", { skip: apiKey ? false : "set FLUXGA
   assert.ok((await client.metrics()).some((m) => m.metric === metric));
   assert.deepEqual(await client.labelKeys(metric), ["run"]);
   assert.deepEqual(await client.labelValues(metric, "run"), [run]);
+
+  // Everything above was accepted and stored, so none of it may be listed as
+  // undeliverable -- and that only means something if the queue is being read.
+  // A freshly started aggregator takes some seconds to say that it is.
+  for (;;) {
+    const page = await client.deadLetters({ state: "open", limit: 200 });
+    assert.deepEqual(page.dead_letters.filter((d) => d.batch_id === sent.batch_id), [], "a stored batch is listed as a dead letter");
+    for (const key of ["open", "resolved", "open_unreadable", "open_points"] as const) {
+      assert.equal(typeof page.summary[key], "number", `summary.${key}`);
+    }
+    if (page.summary.checked_at && Date.now() - Date.parse(page.summary.checked_at) < 60_000) break;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    deadline.throwIfAborted();
+  }
+  assert.equal(await client.deadLetter("0".repeat(32)), undefined);
 });

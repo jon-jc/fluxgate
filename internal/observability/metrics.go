@@ -46,6 +46,10 @@ type Metrics struct {
 	pendingMessages prometheus.Gauge
 	pendingBytes    prometheus.Gauge
 	watermarkLagSec prometheus.Gauge
+
+	// Dead-letter index instruments.
+	deadLettersIndexed  *prometheus.CounterVec
+	deadLettersResolved prometheus.Counter
 }
 
 // latencyBuckets span a microsecond to ten seconds.
@@ -230,6 +234,24 @@ func NewMetrics(service string) *Metrics {
 				"A steadily rising value means the pipeline is falling behind.",
 			ConstLabels: labels,
 		}),
+
+		deadLettersIndexed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace:   "fluxgate",
+			Subsystem:   "deadletter",
+			Name:        "indexed_total",
+			Help:        "Dead-lettered messages indexed for reading, by reason: invalid_envelope or delivery_exhausted.",
+			ConstLabels: labels,
+			// Reason only: the two values are fixed. A tenant label would let
+			// one tenant's poison messages mint series.
+		}, []string{"reason"}),
+
+		deadLettersResolved: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace:   "fluxgate",
+			Subsystem:   "deadletter",
+			Name:        "resolved_total",
+			Help:        "Indexed dead letters whose data was later found committed.",
+			ConstLabels: labels,
+		}),
 	}
 
 	registry.MustRegister(
@@ -239,6 +261,7 @@ func NewMetrics(service string) *Metrics {
 		m.messagesTotal, m.windowsFlushed, m.flushDuration,
 		m.rollupsWritten, m.openWindows, m.trackedSeries, m.bufferedBytes, m.watermarkLagSec,
 		m.pendingMessages, m.pendingBytes,
+		m.deadLettersIndexed, m.deadLettersResolved,
 	)
 
 	return m
@@ -373,6 +396,21 @@ func (m *Metrics) SetPendingDeliveries(messages int, bytes int64) {
 	if m != nil {
 		m.pendingMessages.Set(float64(messages))
 		m.pendingBytes.Set(float64(bytes))
+	}
+}
+
+// ObserveDeadLetter records one dead letter indexed for reading. The reason is
+// one of the index's two fixed values.
+func (m *Metrics) ObserveDeadLetter(reason string) {
+	if m != nil {
+		m.deadLettersIndexed.WithLabelValues(reason).Inc()
+	}
+}
+
+// ObserveDeadLettersResolved records dead letters found committed.
+func (m *Metrics) ObserveDeadLettersResolved(n int64) {
+	if m != nil {
+		m.deadLettersResolved.Add(float64(n))
 	}
 }
 

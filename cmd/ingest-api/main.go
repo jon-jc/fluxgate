@@ -298,7 +298,8 @@ func buildSink(
 			cfg.PubSub.ProjectID,
 			cfg.PubSub.RawTopic,
 			cfg.PubSub.DeadLetterTopic,
-			cfg.PubSub.AggregatorSubscription)
+			cfg.PubSub.AggregatorSubscription,
+			cfg.PubSub.DeadLetterIndexSubscription)
 
 		if bootstrapErr := pubsubx.Ensure(ctx, client, topo, logger); bootstrapErr != nil {
 			_ = client.Close()

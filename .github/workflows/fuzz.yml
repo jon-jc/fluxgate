@@ -71,7 +71,7 @@ jobs:
         run: |
           # Target:package -- one entry per boundary that parses untrusted input.
           python3 scripts/fuzz_nightly.py --out "$RUNNER_TEMP/fuzz-out" "$FUZZ_BUDGET" \
-            FuzzDecodeEnvelope:./internal/pubsubx \
+            FuzzDecodeEnvelope:./internal/pubsubx             FuzzDescribe:./internal/deadletter \
             FuzzEnvelopeRoundTrip:./internal/pubsubx \
             FuzzParse:./internal/query \
             FuzzHashLabels:./internal/aggregate \

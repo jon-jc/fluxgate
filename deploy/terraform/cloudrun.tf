@@ -17,6 +17,7 @@ locals {
     PUBSUB_TOPIC_RAW               = google_pubsub_topic.raw.name
     PUBSUB_TOPIC_DLQ               = google_pubsub_topic.dead_letter.name
     PUBSUB_SUBSCRIPTION_AGGREGATOR = google_pubsub_subscription.aggregator.name
+    PUBSUB_SUBSCRIPTION_DLQ_INDEX  = google_pubsub_subscription.dead_letter_index.name
     PUBSUB_BOOTSTRAP               = "false"
     PUBSUB_RETENTION               = var.message_retention
     PUBSUB_DLQ_RETENTION           = "604800s"
@@ -52,6 +53,7 @@ resource "google_cloud_run_v2_service" "service" {
     google_project_iam_member.ingest_sql_client, google_project_iam_member.aggregator_sql_client,
     google_project_iam_member.query_sql_client,
     google_pubsub_subscription_iam_member.aggregator_subscriber,
+    google_pubsub_subscription_iam_member.aggregator_dead_letter_index,
     google_pubsub_subscription_iam_member.dead_letter_subscriber,
     google_pubsub_topic_iam_member.ingest_publisher,
   ]

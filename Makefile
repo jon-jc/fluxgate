@@ -86,7 +86,7 @@ test-integration: deps ## Run the tests that need a real broker and database
 	PUBSUB_EMULATOR_HOST=localhost:8681 \
 	TEST_DATABASE_URL="postgres://fluxgate:fluxgate@localhost:5442/fluxgate?sslmode=disable" \
 	$(GO) test -count=1 -timeout 15m \
-		./internal/pubsubx/... ./internal/store/... ./internal/aggregator/...
+		./internal/pubsubx/... ./internal/store/... ./internal/aggregator/... ./internal/deadletter/...
 
 .PHONY: psql
 psql: ## Open a shell on the local database

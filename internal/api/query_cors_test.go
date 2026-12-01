@@ -24,6 +24,15 @@ func TestQueryCORSAllowsOnlyExplicitReadOrigins(t *testing.T) {
 		{"no writes", "https://docs.example.com", "/v1/query", "OPTIONS", "POST", "authorization", 403, false},
 		{"no arbitrary headers", "https://docs.example.com", "/v1/query", "OPTIONS", "GET", "x-tenant", 403, false},
 		{"no ingest", "https://docs.example.com", "/v1/ingest", "OPTIONS", "GET", "authorization", 401, false},
+		{"dead letters", "https://docs.example.com", "/v1/dead-letters", "GET", "", "", 401, true},
+		{"dead-letter preflight", "https://docs.example.com", "/v1/dead-letters", "OPTIONS", "GET", "authorization, accept", 204, true},
+		{"one dead letter", "https://docs.example.com", "/v1/dead-letters/0123456789abcdef0123456789abcdef", "GET", "", "", 401, true},
+		{"one dead letter preflight", "https://docs.example.com", "/v1/dead-letters/0123456789abcdef0123456789abcdef", "OPTIONS", "GET", "authorization", 204, true},
+		{"no resume header on dead letters", "https://docs.example.com", "/v1/dead-letters", "OPTIONS", "GET", "last-event-id", 403, false},
+		{"dead letters from a denied origin", "https://evil.example.com", "/v1/dead-letters", "GET", "", "", 401, false},
+		{"nothing beneath a dead letter", "https://docs.example.com", "/v1/dead-letters/abc/replay", "OPTIONS", "GET", "authorization", 401, false},
+		{"no lookalike prefix", "https://docs.example.com", "/v1/dead-letters-export", "OPTIONS", "GET", "authorization", 401, false},
+		{"no empty dead-letter id", "https://docs.example.com", "/v1/dead-letters/", "OPTIONS", "GET", "authorization", 401, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := queryCORS([]string{"https://docs.example.com"})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }))
@@ -42,7 +51,7 @@ func TestQueryCORSAllowsOnlyExplicitReadOrigins(t *testing.T) {
 			if w.Header().Get("Access-Control-Allow-Credentials") != "" {
 				t.Fatal("cookies must not be enabled")
 			}
-			if tc.path != "/v1/ingest" && !strings.Contains(strings.Join(w.Header().Values("Vary"), ","), "Origin") {
+			if browserReadable(tc.path) && !strings.Contains(strings.Join(w.Header().Values("Vary"), ","), "Origin") {
 				t.Fatal("missing Vary")
 			}
 		})

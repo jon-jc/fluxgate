@@ -78,6 +78,18 @@ run "configured_production" {
     condition     = local.shared_env.DATABASE_MIGRATE == "false" && local.shared_env.OTEL_EXPORTER_OTLP_ENDPOINT == "" && local.shared_env.LEDGER_RETENTION == "864000s"
     error_message = "Runtime migration, collector, and replay-retention safeguards must hold."
   }
+  assert {
+    condition = (
+      google_pubsub_subscription.dead_letter_index.name == "fluxgate-prod-telemetry-dlq-index" &&
+      local.shared_env.PUBSUB_SUBSCRIPTION_DLQ_INDEX == google_pubsub_subscription.dead_letter_index.name &&
+      google_pubsub_subscription.dead_letter_index.name != google_pubsub_subscription.dead_letter_inspect.name
+    )
+    error_message = "The aggregator must index dead letters from a subscription of its own, never the one operators replay from."
+  }
+  assert {
+    condition     = google_pubsub_subscription.dead_letter_index.message_retention_duration == local.shared_env.PUBSUB_DLQ_RETENTION
+    error_message = "The index subscription must keep messages as long as the index keeps their descriptions."
+  }
 }
 
 run "reject_wildcard_dashboard_origin" {

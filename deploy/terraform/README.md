@@ -116,7 +116,13 @@ Migration 0009 only adds an aggregate function and needs nothing. Migration 0010
 adds the hourly archive, which every query reads: rerun runtime-role provisioning
 **before** rolling out the query service or aggregator from this release, or
 queries fail on the missing grant and compaction stops with expired windows left
-in place.
+in place. Migration 0011 adds the dead-letter index. Apply this module first so
+the aggregator's index subscription and its IAM binding exist, run the migration,
+and rerun runtime-role provisioning **before** rolling out the query service, or
+`GET /v1/dead-letters` fails on the missing grant. The aggregator is not at risk
+either way: without the subscription or the grant it logs the failure, retries,
+and keeps consuming. Messages dead-lettered before the subscription existed are
+not indexed; they remain in the inspection subscription as before.
 Existing deployments must move/import the renamed Cloud Run resource addresses
 into `google_cloud_run_v2_service.service["ingest"|"aggregator"|"query"]` and review
 all state changes. Do not apply the bootstrap defaults to an existing live stack.
@@ -137,6 +143,9 @@ observations again. Keep original tenant, batch ID and timestamps during replay.
 Pub/Sub wraps dead-letter messages: unwrap the original envelope before republishing.
 Only acknowledge inspected DLQ messages after successful republish. Diagnose and
 fix the cause first; temporary database or IAM failures also dead-letter messages.
+The aggregator reads a second subscription on the same topic to index dead letters
+for the query API. It keeps descriptions for the same seven days and acknowledges
+only its own copies, so it never competes with inspection or replay.
 
 The default delivery-attempt limit is 20. Cleanup runs every five minutes in
 10,000-row transactions, with a 30-second time budget per table. Monitor cleanup

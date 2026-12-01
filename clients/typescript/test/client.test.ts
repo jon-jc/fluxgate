@@ -190,6 +190,69 @@ describe("reads", () => {
   });
 });
 
+describe("dead letters", () => {
+  const summary = { open: 1, resolved: 2, open_unreadable: 0, open_points: 200, checked_at: "2026-09-04T01:36:40Z" };
+  const letter = (n: number) => ({
+    id: n.toString(16).padStart(32, "0"), state: "open", reason: "delivery_exhausted", detail: "d",
+    dead_lettered_at: "2026-09-04T01:30:12Z", payload_bytes: 10, points: 200, windows: 2, windows_committed: 0, metrics: [],
+  });
+
+  test("a page carries its filters, and omits the ones not given", async () => {
+    const { server, client } = await setup((_req, res, n) => {
+      if (n === 0) return problem(res, 503, "service_unavailable", { "Retry-After": "0" });
+      json(res, 200, { dead_letters: [letter(1)], next_cursor: "c2", summary });
+    });
+    const page = await client.deadLetters({ state: "open", limit: 25, cursor: "c 1/+" });
+    assert.equal(page.dead_letters.length, 1);
+    assert.equal(page.next_cursor, "c2");
+    assert.equal(page.summary.checked_at, summary.checked_at);
+    // A read is safe to repeat, so the capacity error was retried.
+    const url = new URL(server.requests[1]?.url ?? "", server.url);
+    assert.equal(url.pathname, "/v1/dead-letters");
+    assert.deepEqual(Object.fromEntries(url.searchParams), { state: "open", limit: "25", cursor: "c 1/+" });
+    assert.equal(server.requests[1]?.headers.authorization, "Bearer fxg_test_secret");
+
+    await client.deadLetters();
+    assert.equal(server.requests[2]?.url, "/v1/dead-letters");
+  });
+
+  test("iterating follows the cursor to the last page and stops", async () => {
+    const { server, client } = await setup((req, res) => {
+      const cursor = new URL(req.url, "http://x").searchParams.get("cursor");
+      if (cursor === null) return json(res, 200, { dead_letters: [letter(1), letter(2)], next_cursor: "after-2", summary });
+      if (cursor === "after-2") return json(res, 200, { dead_letters: [letter(3)], next_cursor: "after-3", summary });
+      json(res, 200, { dead_letters: [], summary });
+    });
+    const ids: string[] = [];
+    for await (const d of client.allDeadLetters({ state: "open" })) ids.push(d.id);
+    assert.deepEqual(ids, [letter(1).id, letter(2).id, letter(3).id]);
+    assert.deepEqual(
+      server.requests.map((r) => r.url),
+      ["/v1/dead-letters?state=open", "/v1/dead-letters?state=open&cursor=after-2", "/v1/dead-letters?state=open&cursor=after-3"],
+    );
+  });
+
+  test("one dead letter is read by ID, and a missing one is undefined rather than an error", async () => {
+    const detail = { ...letter(7), sample: [], window_list: [{ start: "2026-09-04T01:28:00Z", committed: false }] };
+    const { server, client } = await setup((req, res) => {
+      if (req.url.endsWith(detail.id)) return json(res, 200, detail);
+      problem(res, 404, "not_found");
+    });
+    assert.deepEqual(await client.deadLetter(detail.id), detail);
+    assert.equal(await client.deadLetter(letter(8).id), undefined);
+    // The ID is one path segment whatever it contains.
+    assert.equal(await client.deadLetter("../v1/query?metric=x"), undefined);
+    assert.equal(server.requests[2]?.url, "/v1/dead-letters/..%2Fv1%2Fquery%3Fmetric%3Dx");
+    // A 404 is an answer, so it is not retried.
+    assert.equal(server.requests.length, 3);
+  });
+
+  test("a failure reading one dead letter is still a failure", async () => {
+    const { client } = await setup((_req, res) => problem(res, 401, "unauthorized"));
+    await assert.rejects(client.deadLetter(letter(1).id), (err: unknown) => err instanceof ProblemError && err.status === 401);
+  });
+});
+
 describe("stream", () => {
   const rollup = { kind: "gauge", metric: "m", labels: {}, window_start: "2026-12-01T00:00:00Z", window_end: "2026-12-01T00:01:00Z", count: 1, sum: 5, min: 5, max: 5, last: 5 };
 
