@@ -379,13 +379,28 @@ def main():
         sql("INSERT INTO ingest_requests (tenant_id,idempotency_key,fingerprint,status,response,batch,expires_at) "
             "SELECT 'expired','key-'||i,'fp',202,'{}'::bytea,'{}'::jsonb,now()-interval '1 hour' FROM generate_series(1,10050) i")
         wait_for("retention drains multiple chunks", lambda: sql("SELECT count(*) FROM ingest_requests WHERE tenant_id='expired'") == "0")
-        print("PASS: database outage/recovery and retention under restricted runtime permissions", flush=True)
+
+        # Expired windows become hours, merged by the aggregator's restricted
+        # role: 120 one-minute windows forty days old must leave rollups and
+        # arrive as two archived hours holding every observation.
+        aged = "date_trunc('hour', now()) - interval '40 days'"
+        sql("INSERT INTO rollups (tenant_id,metric,kind,label_hash,labels,window_start,window_end,"
+            "count,sum,min,max,last,last_event_at) "
+            f"SELECT 'archive-check','verify.archive','gauge','h','{{}}'::jsonb,{aged} + i * interval '1 minute',"
+            f"{aged} + (i + 1) * interval '1 minute',1,i,i,i,i,{aged} + i * interval '1 minute' "
+            "FROM generate_series(0, 119) i")
+        wait_for("expired windows compacted into archived hours", lambda:
+                 sql("SELECT count(*) FROM rollups WHERE tenant_id='archive-check'") == "0" and
+                 sql("SELECT count(*) || '/' || sum(count) || '/' || sum(sum) || '/' || max(max) "
+                     "FROM rollups_archive WHERE tenant_id='archive-check'") == "2/120/7140/119")
+        print("PASS: database outage/recovery, retention and archive compaction under restricted runtime permissions", flush=True)
 
         # Quiesce writers so exact table fingerprints can be compared across a
         # logical backup. Cloud SQL PITR and infrastructure recovery remain
         # separate staging exercises; this proves the application's restore path.
         command("docker", "stop", "-t", "10", first, second, aggregator, reader)
-        tables = ("rollups", "processed_batches", "ingest_requests", "tenant_revisions", "schema_migrations")
+        tables = ("rollups", "rollups_archive", "processed_batches", "ingest_requests",
+                  "tenant_revisions", "tenant_quota_buckets", "schema_migrations")
 
         def fingerprint(table, database="fluxgate"):
             return sql("SELECT md5(COALESCE(string_agg(to_jsonb(t)::text,'' "

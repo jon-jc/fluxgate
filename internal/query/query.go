@@ -82,7 +82,9 @@ type Limits struct {
 // otherwise.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxRange:     31 * 24 * time.Hour,
+		// A year: the default archive keeps hourly history that long, and a
+		// limit shorter than the data would leave it unreachable.
+		MaxRange:     366 * 24 * time.Hour,
 		MaxSeries:    500,
 		MaxPoints:    50_000,
 		DefaultRange: time.Hour,

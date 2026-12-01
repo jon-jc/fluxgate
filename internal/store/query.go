@@ -69,15 +69,12 @@ func (db *DB) Query(ctx context.Context, f QueryFilter) ([]StoredRollup, error) 
 
 	args = append(args, f.Limit)
 
+	columns := `tenant_id, metric, kind, label_hash, labels, window_start, window_end,
+		count, sum, min, max, last, last_event_at, ` + bucketsColumn("buckets", f.OmitBuckets) + ` AS buckets`
+	where := `tenant_id = $1 AND metric = $2 AND window_start >= $3 AND window_start < $4` + labelClause
 	sql := `
-		SELECT tenant_id, metric, kind, label_hash, labels,
-		       window_start, window_end,
-		       count, sum, min, max, last, last_event_at, ` + bucketsColumn("buckets", f.OmitBuckets) + `
-		  FROM rollups
-		 WHERE tenant_id = $1
-		   AND metric = $2
-		   AND window_start >= $3
-		   AND window_start < $4` + labelClause + `
+		SELECT ` + columns + `
+		  FROM ` + bothTiers(columns, where) + `
 		 ORDER BY window_start DESC, kind, label_hash
 		 LIMIT $` + fmt.Sprint(len(args))
 
@@ -153,17 +150,15 @@ func (db *DB) queryBuckets(ctx context.Context, f QueryFilter) ([]StoredRollup, 
 	step := fmt.Sprintf("($%d::bigint * interval '1 second')", len(args))
 	args = append(args, f.Limit)
 
+	columns := `kind, label_hash, labels, window_start, window_end,
+		count, sum, min, max, last, last_event_at, ` + bucketsColumn("buckets", f.OmitBuckets) + ` AS buckets`
+	where := `tenant_id = $1 AND metric = $2 AND window_start >= $3 AND window_start < $4` + labelClause
 	sql := `
 		WITH binned AS (
-		    SELECT kind, label_hash, labels, window_start, window_end,
-		           count, sum, min, max, last, last_event_at, buckets,
+		    SELECT r.*,
 		           date_bin(` + step + `, window_start,
 		                    TIMESTAMPTZ '1970-01-01 00:00:00+00') AS bucket
-		      FROM rollups
-		     WHERE tenant_id = $1
-		       AND metric = $2
-		       AND window_start >= $3
-		       AND window_start < $4` + labelClause + `
+		      FROM ` + bothTiers(columns, where) + `
 		)
 		SELECT kind, label_hash, any_value(labels),
 		       bucket, bucket + ` + step + `,
@@ -219,6 +214,15 @@ func (db *DB) queryBuckets(ctx context.Context, f QueryFilter) ([]StoredRollup, 
 	return out, nil
 }
 
+// bothTiers reads columns from recent rollups and the hourly archive alike.
+// Compaction moves a window from one to the other in a single statement, so a
+// window is only ever in one of them and the union never counts it twice. The
+// filter is applied in each branch, where each table's own indexes serve it.
+func bothTiers(columns, where string) string {
+	return "(SELECT " + columns + " FROM rollups WHERE " + where +
+		" UNION ALL SELECT " + columns + " FROM rollups_archive WHERE " + where + ") AS r"
+}
+
 func bucketsColumn(expr string, omit bool) string {
 	if omit {
 		return "NULL::bigint[]"
@@ -237,10 +241,7 @@ func (db *DB) LabelValues(
 
 	rows, err := db.pool.Query(ctx, `
 		SELECT DISTINCT labels ->> $3 AS value
-		  FROM rollups
-		 WHERE tenant_id = $1
-		   AND metric = $2
-		   AND labels ? $3
+		  FROM `+bothTiers("labels", "tenant_id = $1 AND metric = $2 AND labels ? $3")+`
 		 ORDER BY value
 		 LIMIT $4`, tenantID, metric, label, limit)
 	if err != nil {
@@ -272,9 +273,7 @@ func (db *DB) LabelKeys(ctx context.Context, tenantID, metric string, limit int)
 
 	rows, err := db.pool.Query(ctx, `
 		SELECT DISTINCT jsonb_object_keys(labels) AS key
-		  FROM rollups
-		 WHERE tenant_id = $1
-		   AND metric = $2
+		  FROM `+bothTiers("labels", "tenant_id = $1 AND metric = $2")+`
 		 ORDER BY key
 		 LIMIT $3`, tenantID, metric, limit)
 	if err != nil {
@@ -322,8 +321,7 @@ func (db *DB) Metrics(ctx context.Context, tenantID string, limit int) ([]Metric
 		       count(DISTINCT label_hash) AS series_count,
 		       min(window_start)      AS oldest,
 		       max(window_start)      AS newest
-		  FROM rollups
-		 WHERE tenant_id = $1
+		  FROM `+bothTiers("metric, kind, label_hash, window_start", "tenant_id = $1")+`
 		 GROUP BY metric, kind
 		 ORDER BY metric, kind
 		 LIMIT $2`, tenantID, limit)

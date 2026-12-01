@@ -327,8 +327,11 @@ The check covers:
   1 GiB. Services run as nonroot with read-only filesystems and dropped capabilities.
 - Aggregator termination before commit, broker redelivery, database outages, and
   retention spanning more than one 10,000-row cleanup transaction.
-- A quiesced PostgreSQL backup restored into a separate database. All five
-  application tables are compared before restricted services verify HTTP retry
+- Expired windows compacted into archived hours by the restricted aggregator
+  role, with every observation accounted for.
+- A quiesced PostgreSQL backup restored into a separate database. All seven
+  tables (rollups, archive, ledger, retry reservations, revisions, quota
+  buckets, migrations) are compared before restricted services verify HTTP retry
   identity, broker duplicate suppression, and a fresh write.
 
 ### Recorded local results
@@ -416,9 +419,10 @@ are not production credentials or deployment settings.
 | `AGGREGATOR_MAX_SERIES` | 100,000 tracked series |
 | `AGGREGATOR_MAX_BUFFERED_BYTES` | 128 MiB estimated accumulation budget |
 | `AGGREGATOR_MAX_OUTSTANDING_BYTES` | 16 MiB subscriber wire-data budget |
-| `QUERY_MAX_RANGE` / `QUERY_MAX_SERIES` / `QUERY_MAX_POINTS` | `744h` / 500 / 50,000 |
+| `QUERY_MAX_RANGE` / `QUERY_MAX_SERIES` / `QUERY_MAX_POINTS` | `8784h` (a year, to reach the archive) / 500 / 50,000 |
 | `QUERY_STREAM_MAX_CONCURRENT` / `QUERY_STREAM_MAX_PER_TENANT` | 100 / 8 per instance; tenant exhaustion returns `429`, total exhaustion `503` |
 | `ROLLUP_RETENTION` / `LEDGER_RETENTION` | `720h` / `768h`; align the ledger with raw, dead-letter, and retry retention |
+| `ROLLUP_ARCHIVE_RETENTION` | `8760h` of hourly history after `ROLLUP_RETENTION`; `0` deletes at `ROLLUP_RETENTION` instead |
 | `PRUNE_INTERVAL` | `5m`; cleanup uses bounded chunks and per-table deadlines |
 | `AGGREGATOR_FLUSH_CONCURRENCY` | 4 tenant transactions per aggregator, configurable from 1 to 16; uses the existing database pool |
 | `HTTP_TRUST_PROXY_HEADER` / `HTTP_TRUST_TRACE_PARENT` | False; enable only behind a gateway that rewrites/authenticates the corresponding headers |

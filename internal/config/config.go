@@ -184,8 +184,11 @@ type AggregatorConfig struct {
 	MaxOutstandingMessages int
 	// Concurrency is how many streaming pull connections to open.
 	Concurrency int
-	// RollupRetention is how long rollups are kept before pruning.
+	// RollupRetention is how long rollups are kept at full resolution.
 	RollupRetention time.Duration
+	// ArchiveRetention is how long expired windows are kept as hourly
+	// archive rows. Zero deletes them at RollupRetention instead.
+	ArchiveRetention time.Duration
 	// LedgerRetention is how long delivery-ledger entries are kept. It only
 	// has to outlive the longest redelivery Pub/Sub could produce; keeping it
 	// longer grows a table forever to guard against a duplicate that can no
@@ -473,6 +476,7 @@ func load(lookup lookupFunc, service string, req Requirements) (Config, error) {
 			MaxOutstandingMessages: l.integer("AGGREGATOR_MAX_OUTSTANDING_MESSAGES", 1000),
 			Concurrency:            l.integer("AGGREGATOR_CONCURRENCY", 2),
 			RollupRetention:        l.duration("ROLLUP_RETENTION", 30*24*time.Hour),
+			ArchiveRetention:       l.duration("ROLLUP_ARCHIVE_RETENTION", 365*24*time.Hour),
 			LedgerRetention:        l.duration("LEDGER_RETENTION", 32*24*time.Hour),
 			PruneInterval:          l.duration("PRUNE_INTERVAL", 5*time.Minute),
 		},
@@ -480,7 +484,7 @@ func load(lookup lookupFunc, service string, req Requirements) (Config, error) {
 			AllowedOrigins:      parseOrigins(l.str("QUERY_ALLOWED_ORIGINS", "")),
 			StreamMaxConcurrent: l.integer("QUERY_STREAM_MAX_CONCURRENT", 100),
 			StreamMaxPerTenant:  l.integer("QUERY_STREAM_MAX_PER_TENANT", 8),
-			MaxRange:            l.duration("QUERY_MAX_RANGE", 31*24*time.Hour),
+			MaxRange:            l.duration("QUERY_MAX_RANGE", 366*24*time.Hour),
 			MaxSeries:           l.integer("QUERY_MAX_SERIES", 500),
 			MaxPoints:           l.integer("QUERY_MAX_POINTS", 50_000),
 			DefaultRange:        l.duration("QUERY_DEFAULT_RANGE", time.Hour),
@@ -806,6 +810,20 @@ func (c Config) validateAggregator(l *loader) {
 	}
 	if c.Aggregator.RollupRetention <= 0 {
 		l.reject("ROLLUP_RETENTION", "must be greater than zero")
+	}
+	switch archive := c.Aggregator.ArchiveRetention; {
+	case archive < 0:
+		l.reject("ROLLUP_ARCHIVE_RETENTION", "must not be negative; 0 disables the archive")
+	case archive == 0:
+	case archive <= c.Aggregator.RollupRetention:
+		l.reject("ROLLUP_ARCHIVE_RETENTION",
+			"must exceed ROLLUP_RETENTION, or windows would be archived after the archive had already expired them")
+	case c.Aggregator.WindowSize > 0 && time.Hour%c.Aggregator.WindowSize != 0:
+		// An archived hour must hold whole windows. A window that crossed an
+		// hour boundary would be counted entirely in the hour it started in.
+		l.reject("ROLLUP_ARCHIVE_RETENTION", fmt.Sprintf(
+			"requires AGGREGATOR_WINDOW_SIZE (%s) to divide one hour; set 0 to disable the archive",
+			c.Aggregator.WindowSize))
 	}
 	if c.Aggregator.PruneInterval <= 0 {
 		l.reject("PRUNE_INTERVAL", "must be greater than zero")

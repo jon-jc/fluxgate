@@ -141,7 +141,7 @@ Reconnects require REST reconciliation; see [live stream](api.md#live-stream).
 | `schema_migrations` | Applied migration versions; restored consistently with application tables |
 
 Indexes support tenant/metric time reads, JSONB label filters, revision scans,
-and retention. The current schema is the result of **all seven migrations**;
+and retention. The current schema is the result of **all ten migrations**;
 `0001_rollups.sql` alone does not describe current primary keys or revisions.
 Migrations are embedded in the binaries and serialized with an advisory lock.
 There are no down migrations.
@@ -150,8 +150,16 @@ Tenancy is enforced by authenticated principals and SQL filters. Runtime databas
 roles separate services; they do not provide a database account or row-level
 security policy for each tenant. Direct SQL access is an administrative boundary.
 
-Retention deletes rollups by `window_end`, ledger entries by processing age, and
-retry reservations by expiry. Cleanup uses 10,000-row transactions with locked
+Retention is tiered. A window whose `window_end` passes `ROLLUP_RETENTION` is
+deleted from `rollups` and merged, in the same statement, into an hourly row of
+`rollups_archive`: counts and sums add, minimum and maximum widen, the newest
+`last` wins, and histogram buckets add element-wise. A replay that arrives after
+its hour was archived merges into the same row the same way, so nothing is lost
+or counted twice. Archived hours are deleted after `ROLLUP_ARCHIVE_RETENTION`
+(`0` turns the archive off and deletes at `ROLLUP_RETENTION`, as before). Every
+read takes both tables together, so a query over a year returns full resolution
+for recent windows and hours for older ones. Ledger entries are deleted by
+processing age and retry reservations by expiry. Cleanup uses 10,000-row transactions with locked
 rows skipped and a 30-second budget per table per pass. It is eventual cleanup,
 not an exact deletion timestamp. Revision rows are not a raw-event history and
 are not included in those time-based pruning tables.

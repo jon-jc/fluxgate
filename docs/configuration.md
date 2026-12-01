@@ -154,7 +154,8 @@ revisions plus 20 administrative connections.
 | `AGGREGATOR_FLUSH_INTERVAL` | `15s` | Positive partial-window checkpoint interval, no greater than window size |
 | `AGGREGATOR_FLUSH_CONCURRENCY` | `4` | 1–16 simultaneous tenant transactions per worker |
 | `AGGREGATOR_STORAGE_TIMEOUT` | `1m` | 1s–2m; bounds one ledger lookup or the entire checkpoint, including queued tenants |
-| `ROLLUP_RETENTION` | `720h` | Positive age horizon for pruning rollups by window end |
+| `ROLLUP_RETENTION` | `720h` | Positive age, by window end, after which full-resolution windows are compacted into the archive (or deleted when it is off) |
+| `ROLLUP_ARCHIVE_RETENTION` | `8760h` | Hourly history kept after `ROLLUP_RETENTION`; must exceed it, and `AGGREGATOR_WINDOW_SIZE` must divide one hour. `0` disables the archive ([ADR 9](adr/0009-tiered-retention-by-compaction.md)) |
 | `LEDGER_RETENTION` | `768h` | At least one window; staging/prod also require the replay-horizon equation below |
 | `PRUNE_INTERVAL` | `5m` | Positive cleanup cadence |
 
@@ -178,7 +179,7 @@ not a replacement for application admission or the container hard limit.
 
 | Variable | Default | Meaning / constraint |
 | --- | --- | --- |
-| `QUERY_MAX_RANGE` | `744h` | Positive maximum resolved range |
+| `QUERY_MAX_RANGE` | `8784h` | Positive maximum resolved range; a year, so the archive is reachable |
 | `QUERY_ALLOWED_ORIGINS` | empty | Comma-separated allowlist of at most 16 exact browser origins; HTTPS on staging/prod; no wildcards, paths, or credentials. Same-origin dashboards need no CORS setting. See [dashboard connections](dashboard.md#connect-your-data). |
 | `QUERY_DEFAULT_RANGE` | `1h` | Positive default range, no greater than maximum |
 | `QUERY_MAX_SERIES` | `500` | Positive maximum returned kind/label series |
