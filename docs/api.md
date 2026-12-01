@@ -104,12 +104,15 @@ If all points fail, the response is `422` instead of `202`.
 
 Quota is charged for the decoded point count, including invalid points, before
 point validation. Already reserved retries bypass that meter. The default tenant
-token bucket permits 10,000 points/s with a 20,000-point burst **per ingest
-instance**. Keys may override these values. Read
+token bucket permits 10,000 points/s with a 20,000-point burst **per tenant**,
+shared by every ingest replica when ingest has a database. Keys may override
+these values. Read
 `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` when present;
 reset is seconds until the burst bucket refills, not a Unix timestamp. Replayed
-responses need not contain rate-limit headers. Quotas are not coordinated across
-replicas; see [tenant access](security.md#quotas-and-access-scope).
+responses need not contain rate-limit headers. Replicas lease tokens from one
+shared bucket, so adding replicas does not raise the allowance; see
+[tenant access](security.md#quotas-and-access-scope) and
+[ADR 8](adr/0008-tenant-wide-quotas-by-leasing.md).
 
 ## Safe retries
 
@@ -189,7 +192,12 @@ Each kind/label combination has its own series; mixed kinds set top-level
 There is no zero-fill for missing windows. Empty results use `series: []`.
 Requesting a percentile omits non-histogram windows and supplies a warning.
 
-Default bounds are 744 hours, 500 series, and 50,000 returned points. Series/point
+Windows older than `ROLLUP_RETENTION` (30 days by default) are compacted into
+hourly totals kept for `ROLLUP_ARCHIVE_RETENTION` (a year), so the older part of a
+long range returns hourly points; a step of an hour or more reads evenly across
+both ([ADR 9](adr/0009-tiered-retention-by-compaction.md)).
+
+Default bounds are 8,784 hours, 500 series, and 50,000 returned points. Series/point
 limits return `200` with `truncated: true`; do not treat that as a complete total.
 The underlying scan favors newest windows before response sorting. An additional
 8 MiB materialized-read budget returns `422`; it is an internal allocation budget,
@@ -296,7 +304,7 @@ subscription: history beyond retention or the resume horizon is reconciled
 through REST.
 
 Default limits per query instance: 100 streams total, 8 per tenant, 30 minutes per
-connection, a heartbeat every 20 seconds, 5-second database polls, and 10-second
+connection, a heartbeat every 20 seconds, 2-second database polls, and 10-second
 write deadlines. Each read returns at most 500 rows under a 256 KiB page budget;
 while pages come back full, one poll reads up to 20 back to back, so a stream that
 is behind catches up instead of draining one page per interval.

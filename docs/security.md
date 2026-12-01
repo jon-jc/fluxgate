@@ -105,10 +105,16 @@ a revoked key.
 
 ## Quotas and access scope
 
-Point quotas are per tenant **per ingest instance**. Multiple keys for the same
-tenant share that instance's bucket. Replicas multiply the effective allowance,
-and restarts lose limiter state. Stream quotas likewise apply per query instance.
-Hard global tenant limits require coordinated admission outside this process.
+Point quotas are per tenant **across every ingest replica** when ingest has a
+database (`RATE_LIMIT_SCOPE=tenant`, the default then). Multiple keys for the same
+tenant share one bucket in PostgreSQL; replicas lease small batches of tokens from
+it, so scaling ingest does not multiply a tenant's allowance and restarts do not
+reset it ([ADR 8](adr/0008-tenant-wide-quotas-by-leasing.md)). If the database
+stays unavailable long enough to open the lease circuit breaker, replicas meter
+per instance until it recovers, and say so in logs and metrics. Without a
+database, or with `RATE_LIMIT_SCOPE=instance`, quotas are per process and
+replicas multiply them. Concurrent-stream quotas always apply per query
+instance.
 
 The configured default burst must hold a maximum-sized batch. A per-key burst
 override can be smaller; clients receiving `429` with no `Retry-After` must split
@@ -119,9 +125,9 @@ can return `503` even when a tenant has tokens available.
 
 | Identity | Boundary |
 | --- | --- |
-| Ingest runtime | Publish raw batches; read/insert/update HTTP retry reservations |
-| Aggregator runtime | Consume subscription; claim deliveries, write rollups/revisions, prune retained data |
-| Query runtime | Read rollups and tenant revisions |
+| Ingest runtime | Publish raw batches; read/insert/update HTTP retry reservations; lease from tenant quota buckets |
+| Aggregator runtime | Consume subscription; claim deliveries, write rollups/revisions, compact expired windows into the archive, prune retained data |
+| Query runtime | Read rollups, the hourly archive and tenant revisions |
 | Migration identity | Own schema, apply migrations, provision runtime database grants |
 
 Each cloud service has a separate service account and database URL secret. The

@@ -223,8 +223,13 @@ paths:
         The range is half-open [from, to) on window starts. Matching rows return
         whole committed window totals, including partial windows and later
         corrections. This is not filtering individual raw observations. Default
-        limits are 744 hours, 500 series and 50,000 points. Series/point limits
+        limits are 8,784 hours, 500 series and 50,000 points. Series/point limits
         return truncated=true; an 8 MiB materialized-read budget returns 422.
+
+        Windows older than the deployment's full-resolution retention (30 days
+        by default) are kept as hourly totals for a year, so a range reaching
+        back that far returns hourly points for its older part. Use a step of
+        an hour or more for an even series across both.
       parameters:
         - name: metric
           in: query
