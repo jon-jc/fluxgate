@@ -520,11 +520,13 @@ collision in 0006; index creation can block writes, so schedule a maintenance
 window. Migration **0008** only adds the tenant quota table, but ingest needs its
 grants: rerun runtime-role provisioning before deploying an ingest image that
 uses tenant scope, or its leases fail and it meters per instance until you do.
+Migration **0010** adds the hourly archive that every query reads: provision its
+grants before deploying query or aggregator images from that release.
 Changing an image does not undo an incompatible schema change.
 
 A database restore does not rewind Pub/Sub acknowledgments. Restore rollups,
-delivery claims, retry reservations, stream revisions, and migration records
-consistently, then coordinate replay. If retry reservations were lost, recover
+the hourly archive, delivery claims, retry reservations, stream revisions, quota
+buckets and migration records consistently, then coordinate replay. If retry reservations were lost, recover
 them or coordinate affected clients before reopening ingestion: broker replay
 alone cannot reconstruct HTTP retry outcomes. The local restore check uses
 quiesced writers and does not certify Cloud SQL PITR or production recovery time.
