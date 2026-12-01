@@ -470,6 +470,9 @@ paths:
         The cursor advances on committed revision, not event time, so a late
         arrival updating a window that closed minutes ago still appears.
 
+        **Payloads.** A `rollup` event's `data` is a `StreamRollup` and a
+        `reset` event's is a `StreamReset` (see the schemas below).
+
         Events contain replacement totals, not additive deltas. Default
         connections last at most 30 minutes, poll every 2 seconds, send
         heartbeats every 20 seconds and honour a resume spanning up to 10,000
@@ -728,6 +731,56 @@ components:
                 description: The window start.
               v:
                 type: number
+
+    StreamRollup:
+      type: object
+      description: |
+        The `data` of a `rollup` event on `GET /v1/stream`: the current totals
+        of one series' window, replacing any earlier event for the same
+        series and window. Not an additive delta.
+      required: [kind, metric, labels, window_start, window_end, count, sum, min, max, last]
+      properties:
+        kind:
+          type: string
+          enum: [gauge, counter, histogram]
+        metric:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        count:
+          type: integer
+        sum:
+          type: number
+        min:
+          type: number
+        max:
+          type: number
+        last:
+          type: number
+          description: The value of the observation with the latest event time.
+
+    StreamReset:
+      type: object
+      description: |
+        The `data` of a `reset` event on `GET /v1/stream`: the requested
+        position could not be honoured, and the stream continues live from
+        `revision`. Refetch the displayed range through `GET /v1/query`.
+      required: [reason, revision]
+      properties:
+        reason:
+          type: string
+          enum: [stale_cursor, future_cursor, foreign_cursor, lagging]
+        revision:
+          type: integer
+          format: int64
 
     MetricSummary:
       type: object

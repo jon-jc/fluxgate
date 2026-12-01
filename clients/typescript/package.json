@@ -1,0 +1,32 @@
+{
+  "name": "@fluxgate/client",
+  "version": "0.1.0",
+  "description": "Typed client for the Fluxgate API: ingest retries that cannot double-count, and live streams that resume where they left off.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "generate": "openapi-typescript ../../api/openapi.yaml --output src/schema.ts",
+    "check": "tsc --noEmit && node scripts/check-schema.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "test:live": "node --test test/live.ts",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
