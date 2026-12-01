@@ -116,6 +116,10 @@ shared bucket, so adding replicas does not raise the allowance; see
 
 ## Safe retries
 
+The [TypeScript client](../clients/typescript) implements every step below; its
+`UnresolvedIngestError` carries the key and bytes of a batch whose outcome
+stayed unknown.
+
 1. Assign a fresh `Idempotency-Key` to each logical batch. Use a UUID or another
    identifier unique within the tenant. It may contain 1–255 printable ASCII
    characters, excluding spaces.

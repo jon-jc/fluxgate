@@ -223,6 +223,11 @@ See [the OpenAPI contract](api/openapi.yaml) for request/response schemas and
 error codes. Errors use `application/problem+json` with a stable `code` field;
 internal causes are logged rather than exposed.
 
+[`clients/typescript`](clients/typescript) is a typed client generated from that
+contract. It retries writes with their original key and bytes, hands back the
+identity of a batch whose outcome stayed unknown, and resumes live streams from
+their last position. CI runs it against the services each commit builds.
+
 | Endpoint | Service | Purpose |
 | --- | --- | --- |
 | `POST /v1/ingest` | Ingest | Submit a batch of points |
@@ -570,7 +575,8 @@ go test -run '^$' -fuzz FuzzValidatePoint -fuzztime 60s ./internal/telemetry
 
 [Architecture decisions](docs/adr) cover the asynchronous pipeline, delivery
 ledger, JSON envelopes, fixed histograms, PostgreSQL, separate read/write
-services, deferred tenant alerting, and tenant-wide quotas by leasing.
+services, deferred tenant alerting, tenant-wide quotas by leasing, and tiered
+retention by compaction.
 
 | Path | Contents |
 | --- | --- |
@@ -583,6 +589,7 @@ services, deferred tenant alerting, and tenant-wide quotas by leasing.
 | `internal/config/`, `internal/observability/`, `internal/version/` | Runtime configuration, instrumentation, and build identity |
 | `scripts/` | Packaged load/recovery verification, build-context checks, and image audits |
 | `api/openapi.yaml` | Public API contract |
+| `clients/typescript/` | Typed client generated from the contract: safe ingest retries and resumable streams |
 | `build/docker/`, `deploy/` | Shared service image, local Compose stack, dashboards, and Terraform |
 | `docs/` | User/client/operator guides, configuration and deployment references, decision records, capacity evidence, and security assessments |
 

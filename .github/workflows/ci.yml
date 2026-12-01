@@ -246,6 +246,36 @@ jobs:
             exit 1
           fi
 
+  client:
+    name: TypeScript client
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # The generated types must match api/openapi.yaml, so a contract change
+      # without a regenerated client fails here rather than in a user's build.
+      - name: Type-check and verify the generated types match the contract
+        run: npm run check
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
   docker:
     name: Container image
     runs-on: ubuntu-latest
@@ -586,6 +616,29 @@ jobs:
                  exit 1; }
 
           echo "confirmed: metrics exposed with bounded route labels"
+
+      # The pipeline from the previous step is still running: the TypeScript
+      # client must replay a retried batch rather than count it twice, have a
+      # reused key refused, and resume a stream across a disconnect without
+      # losing a change, against the services this commit built.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: TypeScript client against the running services
+        working-directory: clients/typescript
+        env:
+          FLUXGATE_API_KEY: fxg_ci_ci-smoke-secret
+          FLUXGATE_INGEST_URL: http://localhost:8080
+          FLUXGATE_QUERY_URL: http://localhost:8082
+        run: |
+          set -o pipefail
+          npm ci
+          npm run test:live 2>&1 | tee live.log
+          # A missing key would skip the test and still pass; it must have run.
+          grep -q '^ℹ pass 1' live.log             || { echo "::error::the live client test did not run"; docker logs query-api; exit 1; }
 
       - name: Verify load, replica retries, crash recovery and restricted roles
         run: python3 scripts/verify_pipeline.py --skip-build --image-prefix fluxgate --tag ci --load-batches 200

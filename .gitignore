@@ -55,3 +55,7 @@ site/.build-manifest.json
 
 # Local output of scripts/fuzz_nightly.py.
 fuzz-out/
+
+# TypeScript client dependencies and build output
+clients/typescript/node_modules/
+clients/typescript/dist/
