@@ -198,6 +198,15 @@ click anywhere on it and carries a button that says what it opens ("Open
 details: Missing, batch 9f2c1a4b…8146, set aside 14 min ago"). The chart takes
 focus, reads one instant per arrow key, and announces what it reads.
 
+Navigation takes three forms. In a window at least 1260 pixels wide it is a
+rail at the side. Below that it is a line under the header, and the rail's
+width goes to the content, so a tablet on its side or a small laptop reads
+tables rather than records. On a phone it is a bar along the bottom of the
+screen, under the thumb. In all three every view is on screen by name, none
+behind a scroll, and the count of dead letters needing attention is in sight.
+Where there is room for only the first word of a label ("Live", "Saved"), the
+whole label is still what a screen reader reads.
+
 Nothing depends on the width of the screen being the one it was designed at. A
 table that does not fit the room it has, on a phone, in a narrow window, at a
 high zoom or in a wide system font, is drawn as a list of records whose values
@@ -205,8 +214,10 @@ name themselves, and as a table again when the room returns. The test is
 whether the table overflows, measured in the browser, not how wide the window
 is: the same table needs a fifth more room in DejaVu Sans than in Segoe UI. A
 long metric name is cut short in its column, and shown whole in its tooltip and
-in the detail, instead of widening the table. Only the table of every statistic,
-a dozen columns meant to be compared down their length, scrolls sideways.
+in the detail, instead of widening the table. On a card too narrow for both its
+name and its kind, the kind gives way and the name stays whole. Only the table
+of every statistic, a dozen columns meant to be compared down their length,
+scrolls sideways.
 
 Chart colours are a fixed, ordered palette of eight, checked for separation
 under protanopia and deuteranopia as well as normal vision, on both the light
@@ -263,8 +274,11 @@ Layout is checked rather than looked at. Every view and the detail sheet are
 measured at six widths from a 360-pixel phone to a 1600-pixel desktop, in the
 font the tests happen to run in and again in one a fifth wider: the page must
 not scroll sideways, no table may be wider than its panel, and nothing may be
-cut off by, or drawn outside, the box that holds it. The second font is there
-because system fonts differ. A layout verified on Windows or macOS alone can be
+cut off by, or drawn outside, the box that holds it. The navigation is checked
+at ten widths, on both sides of each point where it changes form: all six views
+on screen by their full names, none behind a scroll, the dead-letter count
+visible, and on a phone the foot of the page and any message clear of the bar.
+The second font is there because system fonts differ. A layout verified on Windows or macOS alone can be
 broken on Linux, where the same words are wider; `WIDE_FONT=1` runs the whole
 suite that way on any machine.
 

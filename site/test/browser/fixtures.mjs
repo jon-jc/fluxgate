@@ -225,10 +225,9 @@ export const settled = (page) =>
 // What does not fit on the page as it stands (or in its open dialog): the
 // page or a box inside it scrolling sideways, a table that is neither fitted
 // nor stacked, content cut off by a box that hides its overflow, or content
-// drawn outside the bordered or filled box that holds it. Two boxes are meant
-// to scroll sideways and are not problems: the table of every statistic, and
-// the navigation strip on a narrow screen. Nor is text that ends in an
-// ellipsis on purpose.
+// drawn outside the bordered or filled box that holds it. One box is meant to
+// scroll sideways and is not a problem: the table of every statistic. Nor is
+// text that ends in an ellipsis on purpose.
 export function layoutProblems(page) {
   return page.evaluate(() => {
     const problems = new Set();
@@ -276,7 +275,7 @@ export function layoutProblems(page) {
           const scrolls =
             outer.overflowX === "auto" || outer.overflowX === "scroll";
           if (past && scrolls) {
-            if (!up.matches(".table-scroll, .sheet-table, .rail nav"))
+            if (!up.matches(".table-scroll, .sheet-table"))
               problems.add(`${name(up)} scrolls sideways`);
           } else if (past && outer.textOverflow !== "ellipsis")
             problems.add(
