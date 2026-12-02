@@ -126,9 +126,15 @@ pagination; the view says so when the limit is reached.
   browser's local timezone, and charts, tooltips, and tables display UTC.
 - **Aggregation.** One of ten. Overview cards use sum for counters, last for
   gauges, and p95 for histograms, and report the latest value of the first
-  returned series over the last hour, not a sum or percentile across series.
+  returned series, not a sum or percentile across series. A card reads the
+  hour up to its metric's latest window: a metric that stopped reporting is
+  shown as it last was, with how long ago that was, rather than as nothing.
 - **Label filters** are exact matches combined with AND. Suggestions come from
   the bounded label-discovery API; you can enter an exact value manually.
+- **An empty range** says why when it can. If the metric's latest data lies
+  outside the range, the chart says when that was and offers the shortest
+  range that reaches it. If the range holds data and the label filters exclude
+  all of it, it says so and offers to remove them.
 - **Chart.** Up to eight series at once. Hover, or focus the chart and use the
   arrow keys, to read every charted series at one instant. A series keeps its
   colour through filters and refreshes for as long as it stays charted. The

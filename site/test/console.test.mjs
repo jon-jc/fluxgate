@@ -16,6 +16,7 @@ import {
   formatCount,
   formatDuration,
   isLiveRange,
+  latestHour,
   mergeStatistics,
   niceTicks,
   normalizeDeadLetterDetail,
@@ -24,6 +25,7 @@ import {
   palette,
   queryParams,
   queueCheck,
+  rangeReaching,
   ranges,
   relativeTime,
   shortId,
@@ -115,6 +117,55 @@ test("ranges up to a day read stored windows; longer ones ask for merged steps",
       range.ms,
       range.id,
     );
+});
+
+test("a metric is read at the hour it was last heard from", () => {
+  const now = Date.parse("2026-12-02T12:00:00Z");
+  const at = (minutes) => new Date(now - minutes * 60000).toISOString();
+  // Still reporting, or only just quiet: the rolling hour holds its history.
+  assert.deepEqual(latestHour(at(0), now), { range: "1h" });
+  assert.deepEqual(latestHour(at(49), now), { range: "1h" });
+  // Unknown, or not a time: nothing to anchor to.
+  assert.deepEqual(latestHour(undefined, now), { range: "1h" });
+  assert.deepEqual(latestHour("yesterday", now), { range: "1h" });
+  // Quiet for three hours: the hour that ends just after its newest window.
+  const quiet = latestHour(at(180), now);
+  assert.equal(quiet.range, "custom");
+  assert.equal(quiet.to, "2026-12-02T09:05:00.000Z");
+  assert.equal(quiet.from, "2026-12-02T08:05:00.000Z");
+  // The settings are ones the query accepts as they are, and the range
+  // includes the newest window itself.
+  const params = queryParams({ metric: "m", aggregation: "sum", ...quiet });
+  assert.equal(params.get("from"), quiet.from);
+  assert.equal(params.get("to"), quiet.to);
+  assert.equal(params.has("step"), false);
+  assert.ok(Date.parse(quiet.from) < now - 180 * 60000);
+  assert.ok(Date.parse(quiet.to) > now - 180 * 60000);
+  // It never reaches into the future: the quietest metric it applies to
+  // stopped fifty minutes ago.
+  assert.equal(latestHour(at(50), now).to, "2026-12-02T11:15:00.000Z");
+  assert.ok(Date.parse(latestHour(at(50), now).to) <= now);
+});
+
+test("the shortest range that reaches an instant is the one offered", () => {
+  const now = Date.parse("2026-12-02T12:00:00Z");
+  const ago = (ms) => now - ms;
+  const minute = 60000,
+    hour = 3600000,
+    day = 86400000;
+  assert.equal(rangeReaching(ago(5 * minute), now), "15m");
+  // With a little to spare: data exactly a range old is at its very edge.
+  assert.equal(rangeReaching(ago(14 * minute), now), "1h");
+  assert.equal(rangeReaching(ago(66 * minute), now), "6h");
+  assert.equal(rangeReaching(ago(7 * hour), now), "24h");
+  assert.equal(rangeReaching(ago(3 * day), now), "7d");
+  assert.equal(rangeReaching(ago(200 * day), now), "1y");
+  // Older than the longest range, or not a time at all: nothing to offer.
+  assert.equal(rangeReaching(ago(400 * day), now), undefined);
+  assert.equal(rangeReaching(NaN, now), undefined);
+  // Every answer is a range the controls have.
+  for (const age of [minute, hour, day, 40 * day])
+    assert.ok(ranges.some((range) => range.id === rangeReaching(ago(age), now)));
 });
 
 test("a stepped result keeps its step; one that is not a string is dropped", () => {

@@ -14,11 +14,13 @@ import {
   formatExact,
   isLiveRange,
   labelOf,
+  latestHour,
   mergeStatistics,
   niceTicks,
   normalizeResult,
   queryParams,
   rangeById,
+  rangeReaching,
   relativeTime,
   statisticsCSV,
   statisticsFor,
@@ -559,7 +561,9 @@ async function runQuery({ background = false } = {}) {
     const sameMetric = state.result?.metric === result.metric;
     state.result = result;
     state.page = 0;
-    if (!sameMetric) {
+    if (!sameMetric || !state.known.size) {
+      // A new metric, or one whose last result held no series at all: nothing
+      // has been chosen or hidden yet, so this result starts afresh.
       state.slots.clear();
       chartDefaults(result);
     } else {
@@ -597,7 +601,7 @@ async function runQuery({ background = false } = {}) {
     ].filter(Boolean);
     notice($("#query-notice"), warnings.join(" "));
     $("#query-duration").textContent =
-      `${Math.round(performance.now() - started)} ms · ${format(result.pointCount, 0)} points`;
+      `${format(result.pointCount, 0)} ${result.pointCount === 1 ? "point" : "points"} in ${Math.round(performance.now() - started)} ms`;
     $("#refresh-status").textContent = `Updated ${shortTime(Date.now())} UTC`;
     lastRefresh = Date.now();
     renderChart();
@@ -816,13 +820,15 @@ async function loadCards() {
   );
   for (const metric of recent.slice(0, 4)) {
     try {
+      // A metric that stopped reporting is read at the hour it was last
+      // heard from, so its card shows what it last said and how long ago.
       const data = normalizeResult(
         await client.query(
           {
             metric: metric.metric,
             aggregation: defaultAggregation(metric),
-            range: "1h",
             filters: {},
+            ...latestHour(metric.newest_window),
           },
           signal,
         ),
@@ -862,14 +868,22 @@ function renderCards(cards) {
       const caption = error
         ? error
         : !first
-          ? "No data in the last hour"
+          ? Number.isFinite(Date.parse(metric.newest_window))
+            ? "No data in its latest hour"
+            : "No data yet"
           : `${labelOf(first)}${others > 0 ? ` · +${others} more series` : ""}`;
+      // How old the value is, once it is old enough to matter.
+      const at = points.at(-1)?.t;
+      const age =
+        Number.isFinite(at) && Date.now() - at > 5 * 60000
+          ? `, ${timeAgo(at)}`
+          : "";
       // The sparkline is context for the number, so it is drawn in grey; only
       // the latest point, the one the number reports, takes the accent.
       const spark = points.length
         ? `<span class="stat-spark" aria-hidden="true"><svg viewBox="0 0 240 44" preserveAspectRatio="none"><polyline points="${coordinates}" vector-effect="non-scaling-stroke"/></svg><i style="top:${((y(points.at(-1).v) / 44) * 100).toFixed(1)}%"></i></span>`
         : '<span class="stat-spark" aria-hidden="true"></span>';
-      return `<button class="stat-card${state.settings.metric === metric.metric ? " selected" : ""}" data-card="${i}"><span class="stat-label"><span>${escape(metric.title || metric.metric)}</span><span class="kind-badge">${escape(metric.kind)}</span></span><strong class="stat-number">${format(value, digitsFor(metric.metric))}${unit && Number.isFinite(value) ? `<small>${unit}</small>` : ""}</strong><span class="stat-meta">${escape(`${defaultAggregation(metric)} · latest window${data?.truncated ? " · partial result" : ""}`)}</span><span class="stat-meta" title="${escape(caption)}">${escape(caption)}</span>${spark}</button>`;
+      return `<button class="stat-card${state.settings.metric === metric.metric ? " selected" : ""}" data-card="${i}"><span class="stat-label"><span>${escape(metric.title || metric.metric)}</span><span class="kind-badge">${escape(metric.kind)}</span></span><strong class="stat-number">${format(value, digitsFor(metric.metric))}${unit && Number.isFinite(value) ? `<small>${unit}</small>` : ""}</strong><span class="stat-meta">${escape(`${defaultAggregation(metric)} · latest window`)}${age}${data?.truncated ? " · partial result" : ""}</span><span class="stat-meta" title="${escape(caption)}">${escape(caption)}</span>${spark}</button>`;
     })
     .join("");
   $("#stat-grid")
@@ -1015,6 +1029,57 @@ function stepText(result) {
       ? "stored windows"
       : "each stored window";
 }
+// What the catalog knows about a metric: its kind, and when it last reported.
+function catalogOf(metric) {
+  const entries = state.metrics.filter((item) => item.metric === metric);
+  const kinds = new Set(entries.map((item) => item.kind));
+  const newest = Math.max(
+    ...entries
+      .map((item) => Date.parse(item.newest_window))
+      .filter(Number.isFinite),
+  );
+  return {
+    kind: kinds.size === 1 ? [...kinds][0] : kinds.size ? "mixed" : "",
+    newest,
+  };
+}
+// A result with no series has no kind of its own; the catalog still knows.
+const kindOf = (result) =>
+  (result.series.length ? result.kind : catalogOf(result.metric).kind) ||
+  result.kind ||
+  "mixed";
+// An empty range is rarely the whole answer. When the catalog knows when the
+// metric last reported, the chart can say more: if that is outside the range,
+// when it was and the shortest range that reaches it; if it is inside and
+// label filters are set, that the filters are what excluded everything.
+function emptyRange(result) {
+  const { newest } = catalogOf(result.metric);
+  const filtered = Object.keys(state.settings.filters).length > 0;
+  if (Number.isFinite(newest)) {
+    const inside =
+      newest >= Date.parse(result.from) && newest < Date.parse(result.to);
+    if (!inside) {
+      const range = rangeById(rangeReaching(newest));
+      return `<strong>No observations in this range</strong><p>The latest data for this metric is from ${utc(newest, { seconds: false })} UTC, ${timeAgo(newest)}.</p>${
+        range
+          ? `<button class="button" data-reach="${range.id}">Show the last ${escape(range.label)}</button>`
+          : "<p>Choose a custom range that includes it.</p>"
+      }`;
+    }
+    if (filtered)
+      return '<strong>No series match these label filters</strong><p>The metric has data in this range, but none with these labels.</p><button class="button" data-clear-filters>Remove the filters</button>';
+  }
+  return `<strong>No observations in this range</strong><p>Try a wider time range${filtered ? ", remove label filters," : ""} or an aggregation supported by this metric kind.</p>`;
+}
+$("#chart-empty").addEventListener("click", (event) => {
+  const reach = event.target.closest("[data-reach]");
+  if (reach) return $(`[data-range="${reach.dataset.reach}"]`).click();
+  if (!event.target.closest("[data-clear-filters]")) return;
+  state.settings.filters = {};
+  syncControls();
+  runQuery();
+});
+
 function renderChart() {
   const result = state.result,
     chart = $("#chart");
@@ -1128,9 +1193,9 @@ function renderChart() {
   if (!all.length)
     $("#chart-empty").innerHTML = result.series.length
       ? "<strong>No series selected</strong><p>Turn a series on in the legend or the table to draw it.</p>"
-      : "<strong>No observations in this range</strong><p>Try a wider time range, remove label filters, or use an aggregation supported by this metric kind.</p>";
+      : emptyRange(result);
   $("#chart-title").textContent = result.metric;
-  $("#metric-kind").textContent = result.kind || "mixed";
+  $("#metric-kind").textContent = kindOf(result);
   $("#chart-description").textContent =
     `${result.aggregation} · ${stepText(result)} · UTC`;
   const unit = unitOf(result.metric);

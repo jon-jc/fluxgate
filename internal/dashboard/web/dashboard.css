@@ -1332,6 +1332,9 @@ button.health-tile:hover {
   font-size: 17px;
   font-weight: 600;
 }
+.chart-empty .button {
+  margin-top: 10px;
+}
 .chart-empty p {
   max-width: 52ch;
   color: var(--text-2);
