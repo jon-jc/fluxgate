@@ -3,6 +3,9 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -442,8 +445,55 @@ func TestPruneDeadLettersDeletesOnlyPastRetention(t *testing.T) {
 	}
 }
 
+// openOwnIndexStatus opens the database with an index-status table that no
+// other process can write to.
+//
+// The status row is the one row every replica shares, and so does every other
+// test process pointed at this database. While a test watches the row, the
+// recorder under test in another package reports to it, and a time that test
+// says must not move then moves. So the test watches a copy of the table that
+// is its own: a schema ahead of the shared one on its connections' search
+// path holds it, and every other table is still the shared one. The shared
+// handle is returned too, to stand for those other processes.
+func openOwnIndexStatus(t *testing.T) (own, shared *store.DB, tenant string) {
+	t.Helper()
+	shared, tenant = openDB(t)
+	ctx := context.Background()
+
+	schema := "index_status_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := shared.Pool().Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`CREATE SCHEMA ` + schema)
+	t.Cleanup(func() {
+		if _, err := shared.Pool().Exec(context.Background(), `DROP SCHEMA `+schema+` CASCADE`); err != nil {
+			t.Errorf("drop schema %s: %v", schema, err)
+		}
+	})
+	// The same columns, key and check: still a table that holds one row.
+	exec(`CREATE TABLE ` + schema + `.dead_letter_index_status
+	          (LIKE public.dead_letter_index_status INCLUDING ALL)`)
+
+	dsn, err := url.Parse(os.Getenv(dsnEnvVar))
+	if err != nil {
+		t.Fatalf("parse %s: %v", dsnEnvVar, err)
+	}
+	query := dsn.Query()
+	query.Set("search_path", schema+",public")
+	dsn.RawQuery = query.Encode()
+	own, err = store.Open(ctx, store.Config{DSN: dsn.String(), MaxConns: 4}, discardLogger())
+	if err != nil {
+		t.Fatalf("open with a private index status: %v", err)
+	}
+	t.Cleanup(own.Close)
+	return own, shared, tenant
+}
+
 func TestIndexStatusMovesOnlyWhenTheQueueIsBeingRead(t *testing.T) {
-	db, tenant := openDB(t)
+	db, others, tenant := openOwnIndexStatus(t)
 	ctx := context.Background()
 
 	checked := func() time.Time {
@@ -476,6 +526,11 @@ func TestIndexStatusMovesOnlyWhenTheQueueIsBeingRead(t *testing.T) {
 	// shown stays where it was, so it goes stale instead of vouching.
 	time.Sleep(15 * time.Millisecond)
 	if err := db.ReportDeadLetterIndex(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	// Another process reading its own queue, on the table everyone shares,
+	// at the worst moment. It is not this index, and must not look like it.
+	if err := others.ReportDeadLetterIndex(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := checked(); !got.Equal(first) {
