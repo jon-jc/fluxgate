@@ -492,7 +492,19 @@ test("a long range asks the API to merge windows, and live stays with stored one
   page,
 }) => {
   const queries = [];
+  let streams = 0;
   await apiFixture(page, async (route, url) => {
+    // Going live needs an event stream to connect to. This one says nothing
+    // and asks not to be retried soon; without it live would start and then
+    // stop on its own, in whichever order the browser got to them.
+    if (url.pathname === "/v1/stream") {
+      streams++;
+      await route.fulfill({
+        contentType: "text/event-stream",
+        body: "retry: 60000\r\n\r\n: heartbeat\r\n\r\n",
+      });
+      return true;
+    }
     if (url.pathname !== "/v1/query") return false;
     queries.push(Object.fromEntries(url.searchParams));
     await route.fulfill({
@@ -517,6 +529,7 @@ test("a long range asks the API to merge windows, and live stays with stored one
     "aria-checked",
     "false",
   );
+  expect(streams).toBe(0);
 
   await page.locator("[data-range='1y']").click();
   await expect.poll(() => queries.at(-1).from).toBe("-8760h");
@@ -537,6 +550,8 @@ test("a long range asks the API to merge windows, and live stays with stored one
     "aria-checked",
     "true",
   );
+  await expect.poll(() => streams).toBe(1);
+  await expect(page.locator("#global-notice")).toBeHidden();
   await page.locator("[data-range='7d']").click();
   await expect(page.locator("#live-toggle")).toHaveAttribute(
     "aria-checked",
