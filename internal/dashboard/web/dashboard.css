@@ -912,9 +912,6 @@ button.health-tile:hover {
 }
 .stat-card {
   display: grid;
-  /* May be narrower than its longest line, which is then cut short with an
-     ellipsis instead of drawn past the card's edge. */
-  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 16px 18px 14px;
   text-align: left;
@@ -931,19 +928,31 @@ button.health-tile:hover {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
 }
+/* A card's name and its kind share a line while both fit. When they do not,
+   the kind goes: it wraps to a second line that is not shown, and the name
+   keeps the whole of the first. The name is cut short only when it does not
+   fit by itself, and is whole in its tooltip. */
 .stat-label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  height: 24px;
+  overflow: hidden;
   color: var(--text-2);
   font-size: 14px;
   font-weight: 500;
+  line-height: 24px;
 }
 .stat-label > span:first-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.stat-label .kind-badge {
+  line-height: 1.5;
 }
 .stat-number {
   font-size: 30px;
@@ -2578,40 +2587,46 @@ dialog.sheet[open] {
   }
 }
 
-@media (max-width: 1180px) {
-  .health-grid,
-  .stat-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .run-query {
-    margin-left: 0;
-  }
-}
+/* Below this the navigation moves from the side to the top. The 272 pixels
+   the rail took go to the content, where a table or a chart needs them: a
+   tablet on its side and a small laptop then read tables, not records.
 
-@media (max-width: 900px) {
+   The rail and the shell stop being boxes here, so that their parts can share
+   one header: the brand, the workspace and the tools on a line, and the
+   navigation on the line below. */
+@media (max-width: 1259px) {
   body {
-    display: block;
-  }
-  .rail {
-    position: static;
-    height: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
+    grid-template-columns: auto minmax(0, auto) minmax(0, 1fr);
+    grid-template-areas:
+      "brand workspace tools"
+      "nav nav nav"
+      "main main main";
+    align-content: start;
     align-items: center;
-    gap: 10px;
-    padding: 12px 16px 0;
-    border-right: 0;
+  }
+  /* The header's surface, drawn behind the two lines it spans. */
+  body::before {
+    content: "";
+    grid-area: 1 / 1 / 3 / -1;
+    align-self: stretch;
+    background: var(--surface);
     border-bottom: 1px solid var(--border);
-    overflow: visible;
+  }
+  .rail,
+  .shell {
+    display: contents;
   }
   .brand {
-    padding: 0;
+    grid-area: brand;
+    padding: 0 4px 0 24px;
   }
   .workspace-switch {
-    flex: 1;
+    grid-area: workspace;
+    justify-self: start;
     width: auto;
+    max-width: 17rem;
     min-width: 0;
-    margin: 0;
+    margin: 0 0 0 10px;
     padding: 6px 8px;
   }
   .workspace-icon {
@@ -2622,17 +2637,23 @@ dialog.sheet[open] {
   .workspace-text small {
     display: none;
   }
-  .rail nav {
-    display: flex;
-    flex: 1 0 100%;
-    gap: 4px;
-    margin: 0 -16px;
-    padding: 0 16px 10px;
-    overflow-x: auto;
-    scrollbar-width: none;
+  .topbar {
+    grid-area: tools;
+    position: static;
+    justify-content: flex-end;
+    height: 60px;
+    padding: 0 24px 0 16px;
+    background: none;
+    border-bottom: 0;
+    backdrop-filter: none;
   }
-  .rail nav::-webkit-scrollbar {
-    display: none;
+  /* Its buttons wrap before any of them is cut off. */
+  .rail nav {
+    grid-area: nav;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 0 14px 8px;
   }
   .rail nav button {
     flex: none;
@@ -2645,13 +2666,59 @@ dialog.sheet[open] {
   .rail nav button > span:first-of-type {
     flex: none;
   }
+  /* A tally is left out of the strip. The alarm is not. */
+  .rail nav .count:not(.alert):not(.warn) {
+    display: none;
+  }
   .rail-bottom {
     display: none;
   }
+  .shell main {
+    grid-area: main;
+    align-self: start;
+    justify-self: center;
+    width: 100%;
+  }
+}
+
+/* Four cards to a row need about a thousand pixels between them. */
+@media (max-width: 1040px) {
+  .health-grid,
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .run-query {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 900px) {
+  .brand {
+    padding-left: 16px;
+  }
   .topbar {
-    position: static;
     height: 56px;
-    padding: 0 16px;
+    padding: 0 16px 0 12px;
+  }
+  /* Six buttons share the line, with the short form of each label: the
+     second word is read out, not drawn. */
+  .rail nav {
+    flex-wrap: nowrap;
+    padding: 0 8px 8px;
+  }
+  .rail nav button {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+    padding: 0 6px;
+  }
+  .nav-more {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
   }
   .search-shortcut kbd {
     display: none;
@@ -2700,6 +2767,80 @@ dialog.sheet[open] {
 }
 
 @media (max-width: 720px) {
+  /* A phone: the brand and the workspace on a line, the tools on the next. */
+  body {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "brand workspace"
+      "tools tools"
+      "main main";
+  }
+  .workspace-switch {
+    justify-self: stretch;
+    max-width: none;
+    margin: 10px 16px 0 10px;
+  }
+  .brand {
+    padding-top: 10px;
+  }
+  .topbar {
+    justify-content: space-between;
+    padding: 0 16px;
+  }
+  .search-shortcut {
+    flex: 1 1 auto;
+  }
+  /* And the navigation is a bar along the bottom, under the thumb. Every
+     view is one touch away from any other, and the count of dead letters is
+     in sight on all of them. */
+  .rail nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 20;
+    gap: 0;
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 16px rgb(0 0 0 / 6%);
+  }
+  .rail nav button {
+    position: relative;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 52px;
+    padding: 6px 3px;
+    border-radius: 10px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+  .rail nav button .icon {
+    width: 22px;
+    height: 22px;
+  }
+  /* The alarm sits on the corner of its icon. */
+  .rail nav .count.alert,
+  .rail nav .count.warn {
+    position: absolute;
+    top: 2px;
+    left: calc(50% + 3px);
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    font-size: 11px;
+  }
+  .rail nav .nav-dot {
+    position: absolute;
+    top: 7px;
+    left: calc(50% + 9px);
+    margin: 0;
+  }
+  /* What is at the foot of the page, and what pops up from it, clear the bar. */
+  .shell main {
+    padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+  .toast {
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  }
   .health-grid,
   .stat-grid {
     grid-template-columns: 1fr;

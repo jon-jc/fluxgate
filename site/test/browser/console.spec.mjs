@@ -786,6 +786,17 @@ for (const font of ["the system font", "a wide font"])
       };
       await page.locator("[data-view=overview]").click();
       await fits("the overview");
+      // A card's name is whole at every width: its kind gives way first.
+      expect(
+        await page
+          .locator(".stat-label > span:first-child")
+          .evaluateAll((names) =>
+            names
+              .filter((name) => name.scrollWidth > name.clientWidth)
+              .map((name) => name.textContent),
+          ),
+        `card names cut short at ${width}px in ${font}`,
+      ).toEqual([]);
       await page.locator("[data-view=data]").click();
       await fits("all data");
 
@@ -835,6 +846,151 @@ for (const font of ["the system font", "a wide font"])
     }
     expect(errors).toEqual([]);
   });
+
+// The navigation has three forms: a rail at the side of a wide window, a line
+// under the header of a narrower one, and a bar along the bottom of a phone.
+// In each, every view is on screen by its full name and none is behind a
+// scroll.
+for (const font of ["the system font", "a wide font"])
+  test(`every view is one step away at every width, in ${font}`, async ({
+    page,
+    context,
+  }) => {
+    if (font === "a wide font") await useWideFont(context);
+    await page.goto("/dashboard/");
+    await expect(page.locator(".stat-card")).toHaveCount(4);
+    const nav = page.getByRole("navigation", { name: "Dashboard" });
+    const names = [
+      "Overview",
+      "All data",
+      "Explore",
+      "Live activity",
+      "Dead letters",
+      "Saved views",
+    ];
+    const height = 800;
+    for (const width of [360, 390, 600, 720, 721, 820, 1024, 1259, 1260, 1600]) {
+      await page.setViewportSize({ width, height });
+      await settled(page);
+      const where = `at ${width}px in ${font}`;
+      const tops = new Set();
+      for (const name of names) {
+        // By its whole name, even where only its first word is drawn.
+        const button = nav.getByRole("button", {
+          name: new RegExp(`^${name}`),
+        });
+        await expect(button, `${name} ${where}`).toBeVisible();
+        const box = await button.boundingBox();
+        expect(box.x, `${name} ${where}`).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, `${name} ${where}`).toBeLessThanOrEqual(width);
+        expect(box.y, `${name} ${where}`).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height, `${name} ${where}`).toBeLessThanOrEqual(height);
+        // What is drawn of the label fits inside its button.
+        expect(
+          await button.evaluate((node) => {
+            const label = node.querySelector("span");
+            return (
+              label.getBoundingClientRect().right <=
+              node.getBoundingClientRect().right + 1
+            );
+          }),
+          `${name} ${where}`,
+        ).toBe(true);
+        tops.add(Math.round(box.y));
+      }
+      // On one line the labels keep clear of each other: text that touches
+      // its neighbour is one long word.
+      if (width < 1260) {
+        const gaps = await nav.evaluate((node) => {
+          const labels = [...node.querySelectorAll("button > span:first-of-type")]
+            .map((label) => {
+              // The drawn text only: the part that is read out but not drawn
+              // has no width to speak of.
+              const range = document.createRange();
+              range.selectNodeContents(label.firstChild);
+              return range.getBoundingClientRect();
+            })
+            .sort((a, b) => a.left - b.left);
+          return labels.slice(1).map((box, i) => Math.round(box.left - labels[i].right));
+        });
+        expect(Math.min(...gaps), `between labels ${where}`).toBeGreaterThanOrEqual(8);
+      }
+      expect(
+        await nav.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+        where,
+      ).toBe(true);
+      const placed = await nav.evaluate((node) => ({
+        position: getComputedStyle(node).position,
+        bottom: Math.round(node.getBoundingClientRect().bottom),
+        left: Math.round(node.getBoundingClientRect().left),
+      }));
+      if (width <= 720) {
+        // A bar along the bottom, all six on one line.
+        expect(placed.position, where).toBe("fixed");
+        expect(placed.bottom, where).toBe(height);
+        expect(tops.size, where).toBe(1);
+      } else if (width < 1260) {
+        // A line under the header, in the flow of the page.
+        expect(placed.position, where).not.toBe("fixed");
+        expect(tops.size, where).toBe(1);
+      } else {
+        // A rail: one above another.
+        expect(tops.size, where).toBe(6);
+      }
+      // The one count that is an alarm is in sight in all three.
+      const alarm = page.locator("#deadletter-count");
+      await expect(alarm, where).toBeVisible();
+      await expect(alarm, where).toHaveText("3");
+      expect(await layoutProblems(page), where).toEqual([]);
+    }
+
+    // On a phone the bar stays put while the page scrolls, and the foot of
+    // the page clears it.
+    await page.setViewportSize({ width: 390, height });
+    await page.locator("[data-view=deadletters]").click();
+    await expect(page.locator("#page-title")).toHaveText("Dead letters");
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    const bar = await nav.boundingBox(),
+      foot = await page.locator("footer").boundingBox();
+    expect(Math.round(bar.y + bar.height)).toBe(height);
+    expect(foot.y + foot.height).toBeLessThanOrEqual(bar.y);
+    await expect(
+      nav.getByRole("button", { name: /^Dead letters/ }),
+    ).toHaveAttribute("aria-current", "page");
+    // A message that pops up from the foot of the page clears it too.
+    await page.locator("[data-view=explore]").click();
+    await page.locator("#share").click();
+    const toast = page.locator("#toast");
+    await expect(toast).toHaveClass(/visible/);
+    const message = await toast.boundingBox(),
+      barNow = await nav.boundingBox();
+    expect(message.y + message.height).toBeLessThanOrEqual(barNow.y);
+  });
+
+test("the navigation is accessible as a line under the header and as a bar", async ({
+  page,
+}) => {
+  await page.goto("/dashboard/#view=deadletters");
+  await expect(rows(page)).toHaveCount(3);
+  for (const width of [820, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await settled(page);
+    // The page keeps its landmarks when the rail stops being a box.
+    await expect(page.getByRole("navigation", { name: "Dashboard" })).toBeVisible();
+    await expect(page.getByRole("main")).toBeVisible();
+    await expect(page.getByRole("banner")).toBeVisible();
+    expect(await violations(page), `${width}px`).toEqual([]);
+    // The keyboard reaches every view in order.
+    await page.locator("[data-view=overview]").focus();
+    for (const view of ["data", "explore", "activity", "deadletters", "saved"]) {
+      await page.keyboard.press("Tab");
+      await expect(page.locator(`[data-view=${view}]`)).toBeFocused();
+    }
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#page-title")).toHaveText("Saved views");
+    await page.locator("[data-view=deadletters]").click();
+  }
+});
 
 test("a table too wide for its panel is drawn as records, and as a table again when there is room", async ({
   page,

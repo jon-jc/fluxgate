@@ -883,7 +883,7 @@ function renderCards(cards) {
       const spark = points.length
         ? `<span class="stat-spark" aria-hidden="true"><svg viewBox="0 0 240 44" preserveAspectRatio="none"><polyline points="${coordinates}" vector-effect="non-scaling-stroke"/></svg><i style="top:${((y(points.at(-1).v) / 44) * 100).toFixed(1)}%"></i></span>`
         : '<span class="stat-spark" aria-hidden="true"></span>';
-      return `<button class="stat-card${state.settings.metric === metric.metric ? " selected" : ""}" data-card="${i}"><span class="stat-label"><span>${escape(metric.title || metric.metric)}</span><span class="kind-badge">${escape(metric.kind)}</span></span><strong class="stat-number">${format(value, digitsFor(metric.metric))}${unit && Number.isFinite(value) ? `<small>${unit}</small>` : ""}</strong><span class="stat-meta">${escape(`${defaultAggregation(metric)} · latest window`)}${age}${data?.truncated ? " · partial result" : ""}</span><span class="stat-meta" title="${escape(caption)}">${escape(caption)}</span>${spark}</button>`;
+      return `<button class="stat-card${state.settings.metric === metric.metric ? " selected" : ""}" data-card="${i}"><span class="stat-label"><span title="${escape(metric.metric)}">${escape(metric.title || metric.metric)}</span><span class="kind-badge">${escape(metric.kind)}</span></span><strong class="stat-number">${format(value, digitsFor(metric.metric))}${unit && Number.isFinite(value) ? `<small>${unit}</small>` : ""}</strong><span class="stat-meta">${escape(`${defaultAggregation(metric)} · latest window`)}${age}${data?.truncated ? " · partial result" : ""}</span><span class="stat-meta" title="${escape(caption)}">${escape(caption)}</span>${spark}</button>`;
     })
     .join("");
   $("#stat-grid")
