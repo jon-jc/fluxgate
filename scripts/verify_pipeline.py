@@ -418,7 +418,11 @@ def main():
         dashboard_code, dashboard_html, dashboard_headers = request(base_url(reader) + "/dashboard/", key=None, raw=True)
         require(dashboard_code == 200 and 'id="query-form"' in dashboard_html, "query image is missing the embedded dashboard")
         require("script-src 'self'" in dashboard_headers.get("Content-Security-Policy", ""), "dashboard security policy is missing")
-        require(request(base_url(reader) + "/dashboard/app.js", key=None, raw=True)[0] == 200, "embedded dashboard module is missing")
+        for module in ("app.js", "core.js", "demo.js", "ui.js", "deadletters.js", "theme.js", "dashboard.css"):
+            require(request(base_url(reader) + "/dashboard/" + module, key=None, raw=True)[0] == 200,
+                    f"embedded dashboard file is missing: {module}")
+        require('id="deadletters-section"' in dashboard_html and 'id="data-section"' in dashboard_html,
+                "query image embeds a dashboard without the dead-letter and data views")
         require(request(query_url + "verify.load", key=None)[0] == 401, "unauthenticated query accepted")
         require(request(ingest_urls[0], {"points": []}, key=None)[0] == 401, "unauthenticated ingest accepted")
         old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).isoformat()

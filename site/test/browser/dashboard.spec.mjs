@@ -1,77 +1,6 @@
 import { test, expect } from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
 import { readFile } from "node:fs/promises";
-
-const key = "fxg_browser_fixture-secret";
-const catalog = {
-  metrics: [
-    { metric: "requests.total", kind: "counter", series_count: 2 },
-    { metric: "queue.depth", kind: "gauge", series_count: 2 },
-  ],
-};
-function result(url, extra = {}) {
-  const metric = url.searchParams.get("metric");
-  const from = Date.now() - 3600000;
-  return {
-    metric,
-    kind: metric === "requests.total" ? "counter" : "gauge",
-    aggregation: url.searchParams.get("agg"),
-    from: new Date(from).toISOString(),
-    to: new Date().toISOString(),
-    truncated: false,
-    series: ["west", "east"]
-      .filter(
-        (region) =>
-          !url.searchParams.has("label.region") ||
-          url.searchParams.get("label.region") === region,
-      )
-      .map((region, index) => ({
-        kind: metric === "requests.total" ? "counter" : "gauge",
-        labels: { region, service: "checkout" },
-        points: Array.from({ length: 60 }, (_, i) => ({
-          t: new Date(from + i * 60000).toISOString(),
-          v: i + index * 100,
-        })),
-      })),
-    ...extra,
-  };
-}
-async function apiFixture(page, respond) {
-  const requests = [];
-  await page.route("**/v1/**", async (route) => {
-    const request = route.request(),
-      url = new URL(request.url());
-    requests.push(request);
-    expect(request.headers().authorization).toBe(`Bearer ${key}`);
-    expect(request.url()).not.toContain(key);
-    expect(request.headers().cookie).toBeUndefined();
-    if (respond && (await respond(route, url))) return;
-    const data =
-      url.pathname === "/v1/metrics"
-        ? catalog
-        : url.pathname === "/v1/labels"
-          ? url.searchParams.has("label")
-            ? { values: ["west", "east"] }
-            : { labels: ["region", "service"] }
-          : result(url);
-    await route.fulfill({ json: data });
-  });
-  return requests;
-}
-async function connect(page) {
-  await page.locator("#connect").click();
-  await page
-    .getByLabel("Query API URL", { exact: true })
-    .fill(new URL(page.url()).origin);
-  await page.getByLabel("Tenant API key", { exact: true }).fill(key);
-  await page.locator("#connection-submit").click();
-  await expect(page.locator("#workspace-name")).toHaveText(
-    "Connected workspace",
-  );
-  await expect(page.locator("#connection-dialog")).not.toBeVisible();
-  await expect(page.locator("#refresh-status")).toContainText("Updated");
-  await expect(page.locator("#metric")).toHaveValue("requests.total");
-}
+import { apiFixture, connect, key, result, violations } from "./fixtures.mjs";
 
 test("demo exploration, exact filters, exports, saved views, and share links work", async ({
   page,
@@ -368,23 +297,19 @@ test("live reconnects resume from the last event, and a reset refetches", async 
 test("dashboard is accessible in both themes and dialogs", async ({ page }) => {
   await page.goto("/dashboard/");
   await expect(page.locator(".stat-card")).toHaveCount(4);
-  for (const theme of ["dark", "light"]) {
+  // The page opens in the system's theme; the toggle gives the other.
+  for (const pass of ["system theme", "toggled theme"]) {
     for (const view of ["overview", "activity", "saved"]) {
       await page.locator(`[data-view=${view}]`).click();
-      const audit = await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
-        .analyze();
-      expect(audit.violations, `${theme} ${view}`).toEqual([]);
+      expect(await violations(page), `${pass} ${view}`).toEqual([]);
     }
     await page.locator("#connect").click();
-    expect(
-      (
-        await new AxeBuilder({ page })
-          .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
-          .analyze()
-      ).violations,
-    ).toEqual([]);
+    expect(await violations(page), `${pass} connection dialog`).toEqual([]);
     await page.getByRole("button", { name: "Close connection dialog" }).click();
+    await page.keyboard.press("Control+k");
+    await page.locator("#command-search").fill("http");
+    expect(await violations(page), `${pass} metric search`).toEqual([]);
+    await page.keyboard.press("Escape");
     await page.locator("#theme").click();
   }
 });

@@ -9,6 +9,9 @@
 !internal/dashboard/web/app.js
 !internal/dashboard/web/core.js
 !internal/dashboard/web/demo.js
+!internal/dashboard/web/ui.js
+!internal/dashboard/web/deadletters.js
+!internal/dashboard/web/theme.js
 !internal/dashboard/web/dashboard.css
 !internal/dashboard/web/favicon.svg
 !build/docker/Dockerfile

@@ -1,9 +1,24 @@
-# Metrics dashboard
+# Console
 
-The [hosted metrics workspace](https://fluxgate-docs.vercel.app/dashboard/)
-includes an explicit synthetic demo and can connect directly to your Fluxgate
-query API. The same application is embedded in the query binary at `/dashboard/`.
-It needs no Node runtime, extra server, or database of its own.
+The [hosted console](https://fluxgate-docs.vercel.app/dashboard/) opens on an
+explicit synthetic demo and can connect directly to your Fluxgate query API. The
+same application is embedded in the query binary at `/dashboard/`. It needs no
+Node runtime, extra server, or database of its own.
+
+It answers three questions: what data is there, what does it look like over
+time, and was anything accepted that never got stored.
+
+| View | What it shows |
+| --- | --- |
+| **Overview** | Dead letters, how fresh the newest data is, how many metrics and series exist, and the four metrics reporting most recently |
+| **All data** | Every metric the workspace holds, with its kind, series count, first and latest window |
+| **Explore** | One metric charted over 15 minutes to a year, with every value behind the line |
+| **Live activity** | Changes to the selected metric as they are committed |
+| **Dead letters** | Batches that were accepted and could not be stored, why, and whether their data arrived after all |
+| **Saved views** | Queries kept in this browser |
+
+A view's address can be shared or bookmarked: `/dashboard/#view=deadletters`
+opens the dead-letter view directly.
 
 ## Connect your data
 
@@ -13,10 +28,10 @@ For the local Compose stack, open `http://localhost:8082/dashboard/`, choose
 The page and API share an origin, so no CORS configuration is needed.
 
 For a deployed query service, open its `/dashboard/` route and connect to that
-service's HTTPS origin. The dashboard's public shell contains no tenant data;
+service's HTTPS origin. The console's public shell contains no tenant data;
 every read and live stream still requires the tenant's API key.
 
-To use the Vercel-hosted dashboard with your own HTTPS query API, set this on the
+To use the Vercel-hosted console with your own HTTPS query API, set this on the
 query service before deploying it:
 
 ```sh
@@ -29,41 +44,116 @@ inputs. Terraform injects the setting into the query service only.
 
 This comma-separated allowlist accepts at most 16 exact origins. Wildcards,
 credentials, paths, and non-HTTPS origins on staging/prod are rejected at boot.
-CORS is disabled by default. It enables only browser GET requests to the four
-read API routes, including authenticated SSE. It grants no tenant access by
-itself, enables no cookies, and does not expose the ingest service to browsers.
-For custom domains, list the actual origin hosting the dashboard.
+CORS is disabled by default. It enables only browser GET requests to the read
+API routes, including authenticated SSE and the dead-letter routes. It grants no
+tenant access by itself, enables no cookies, and does not expose the ingest
+service to browsers. For custom domains, list the actual origin hosting the
+console.
 
 The hosted HTTPS page cannot be used to bypass browser restrictions on local
-HTTP services. Open the local query service's dashboard for local development.
+HTTP services. Open the local query service's console for local development.
 There is no Vercel proxy forwarding credentials to arbitrary destinations.
 
-## Explore metrics
+## Dead letters
 
-- **Overview** shows up to four metric cards and a catalog of retained metrics.
-  Each card reports the latest value of its first returned series over the last
-  hour; it is not a sum or percentile across series. Cards use sum for counters,
-  last for gauges, and p95 for histograms. The query API has no metric-unit field;
-  the `_ms` naming convention is displayed as milliseconds.
-- **Metric explorer** queries a metric, one of ten aggregations, a rolling range
-  (15m, 1h, 6h, or 24h), or an explicit date range. Custom dates use your browser's
-  local timezone; charts, tooltips, and data tables display UTC.
+A batch answered with `202` has been accepted, not stored. If every delivery to
+the aggregator fails, the broker sets the message aside and stops retrying. The
+dead-letter view lists those messages for the connected tenant. It reads
+[`GET /v1/dead-letters`](api.md#dead-letters); the mechanism behind it is in
+[Architecture](architecture.md#dead-letter-index).
+
+**The verdict comes first**, in one of three states, each with an icon and a
+sentence as well as a colour:
+
+| Verdict | Meaning |
+| --- | --- |
+| *N batches need attention* | Something was accepted and is not fully stored. Says how many points, how many cannot be replayed, and how long the oldest has waited |
+| *No dead letters* | Nothing is waiting, **and the pipeline read the queue within the last two minutes** |
+| *The dead-letter queue is not being read* | The list is empty, but nothing has read the queue recently or ever. An empty list then means nothing |
+
+The last state exists because "no dead letters" and "nothing is looking" are the
+same empty response. The console shows when the queue was last read beside every
+verdict, and refuses to call an unread queue clear.
+
+**Each row has a status in words:**
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| Missing | The payload is valid and none of it is stored | An operator [replays](recovery.md#dead-letter-replay) it once the cause is fixed |
+| Partly stored | Some windows the batch feeds were stored before delivery gave out | A replay adds only the missing windows |
+| Unreadable | The payload could not be decoded; it was rejected on every attempt | Replaying it unchanged fails again. Find what published it |
+| Recovered | Every window is stored: it was replayed, or it had been stored before the broker set it aside | Nothing |
+
+A row shows when the message was set aside, its batch ID, the metrics it
+carried, how many of its windows are stored, and how many deliveries the broker
+attempted. Selecting one opens its detail: the sequence of events with times, the
+identifiers to quote in a report (each with a copy button), every window it feeds
+and whether that window is stored, its metrics by number of points, a sample of
+its points, and for an unreadable message the start of the payload as text. From
+a readable one, *Chart this metric around that time* opens the explorer on the
+hour around its first missing window.
+
+The view filters by state, searches loaded rows by batch, request, metric or
+reason, loads further pages on request, exports what is listed as CSV, and
+refreshes itself every 20 seconds while open. The navigation shows the number
+needing attention on every view, and a warning mark when the queue is not being
+read.
+
+This view describes messages. It cannot replay or discard one: replay
+republishes under an original identity and stays an operator's decision. Entries
+expire with the broker's dead-letter retention, seven days by default. A query
+service that predates the dead-letter index is detected and reported as such
+rather than as an error.
+
+## All data
+
+Every metric the workspace holds, one row per metric and kind: series count,
+the first window still retained, the latest window, and the span between them.
+Filter by name or kind, sort by any column, and export the list as CSV.
+Selecting a row charts that metric. A green mark beside the latest window means
+it arrived within the last five minutes.
+
+Catalog discovery is limited to 1,000 metric/kind entries and has no server
+pagination; the view says so when the limit is reached.
+
+## Explore a metric
+
+- **Range.** 15 minutes to 24 hours read stored windows as they are. 7 days,
+  30 days, 90 days and a year ask the API to merge windows into steps sized to
+  the range (`step=auto`, at most 720 points per series), which is how a year
+  of history stays within the read budget. The chart says which step it got. A
+  custom range of more than a day is merged the same way; custom dates use your
+  browser's local timezone, and charts, tooltips, and tables display UTC.
+- **Aggregation.** One of ten. Overview cards use sum for counters, last for
+  gauges, and p95 for histograms, and report the latest value of the first
+  returned series over the last hour, not a sum or percentile across series.
 - **Label filters** are exact matches combined with AND. Suggestions come from
   the bounded label-discovery API; you can enter an exact value manually.
-- **Series and data tables** let you inspect all returned observations with
-  25-row pages. Chart up to 12 series at once. A chart simplifies large series
-  while retaining extrema; table data and CSV exports retain every returned point.
-- **Find a metric** searches the discovered catalog with Ctrl/Cmd K. Catalog
-  discovery is limited to 1,000 metric/kind entries and has no server pagination.
-- **Saved views** store query settings in this browser, including label filters,
-  but never results or credentials. Demo and connected-API views are distinguished.
-  A copied query link includes filters in its URL fragment, but no API origin or
-  key. Only share filters that are appropriate for the recipient.
-- **Export CSV** includes all returned series, window timestamps, values, and
-  the API truncation flag. It is not restricted to the chart selection or table
-  page. Spreadsheet formula prefixes in text cells are escaped.
+- **Chart.** Up to eight series at once. Hover, or focus the chart and use the
+  arrow keys, to read every charted series at one instant. A series keeps its
+  colour through filters and refreshes for as long as it stays charted. The
+  value axis starts at zero when the data sits in its lower half, and keeps the
+  data's own range otherwise; the faint fill under a lone series is drawn only
+  when the axis starts at zero. Large series are simplified for drawing while
+  keeping their extremes.
+- **Tables.** *Series* summarises each returned series. *Data points* lists
+  every returned value of the chosen aggregation. *Every statistic* reads the
+  remaining aggregations, one query at a time, and shows count, sum, average,
+  minimum, maximum, last value and, for histograms, four percentiles for every
+  window side by side. Tables write numbers out in full; cards and axes
+  abbreviate.
+- **Find a metric** searches the discovered catalog with Ctrl/Cmd K.
+- **Saved views** store query settings in this browser, including label
+  filters, but never results or credentials. Demo and connected-API views are
+  distinguished. A copied query link includes filters in its URL fragment, but
+  no API origin or key. Only share filters that are appropriate for the
+  recipient.
+- **Export CSV** follows the table on screen: every returned point of the
+  chosen aggregation, or every statistic of every window. It is not restricted
+  to the chart selection or table page, and includes the API truncation flag.
+  Spreadsheet formula prefixes in text cells are escaped.
 
-The dashboard does not zero-fill missing observations, add percentiles together,
+The console does not zero-fill missing observations, add percentiles together,
 infer raw-event rates, or reinterpret rollup totals as immutable final windows.
 It displays server truncation and percentile warnings. Narrow a truncated query
 before using it as a complete result. See [query semantics](api.md#querying-rollups).
@@ -73,18 +163,37 @@ before using it as a complete result. See [query semantics](api.md#querying-roll
 Live mode opens one authenticated SSE connection for the selected metric.
 The feed retains at most 50 recent events. Events contain replacement totals,
 not deltas, and may include late corrections. They do not contain histogram
-buckets, so the dashboard re-queries REST instead of fabricating live percentiles.
+buckets, so the console re-queries REST instead of fabricating live percentiles.
 Refreshes are coalesced to at most one query every five seconds.
 
 Reconnects within a live session resume from the last event received, by
 sending its id as `Last-Event-ID`, so a dropped connection, a deploy, or the
-30-minute connection limit loses no updates and needs no refetch. The dashboard
+30-minute connection limit loses no updates and needs no refetch. The console
 refetches through REST when it starts a fresh stream, has no position yet, or
 receives a `reset` event. Idle connections time out and retry with backoff;
 server retry advice is honored. Hidden browser tabs release their
-stream and reconcile when visible again. Custom historical ranges disable live
-mode. Busy query responses pause automatic refresh so the dashboard does not
-amplify overload.
+stream and reconcile when visible again. Live events describe single stored
+windows, so live mode is available on rolling ranges of 24 hours or less;
+choosing a longer or custom range turns it off. A live refresh does not re-read
+the *Every statistic* table; it marks it as older than the chart instead. Busy
+query responses pause automatic refresh so the console does not amplify
+overload.
+
+## Reading and accessibility
+
+The interface is built to be read: a 15-pixel base size, text at 4.5:1 contrast
+or better in both themes, and state shown with an icon and a word, never colour
+alone. The theme follows the system setting until you choose one with the
+toggle. Every view is keyboard-operable, including table rows that open
+something and the chart's readout. On a phone, wide tables become cards whose
+cells name themselves. Times are relative ("14 min ago") with the exact UTC
+instant beside or behind them.
+
+Chart colours are a fixed, ordered palette of eight, checked for separation
+under protanopia and deuteranopia as well as normal vision, on both the light
+and the dark surface. A ninth series is never given a generated colour: it
+waits for a free slot. Three of the light-theme colours fall below 3:1 against
+white, which is why a legend and a table always accompany the chart.
 
 ## Credentials and browser storage
 
@@ -92,23 +201,43 @@ API keys remain in JavaScript memory only. They are never written to localStorag
 sessionStorage, URL parameters, saved views, or exported files. Closing the
 connection form clears its password field. Disconnecting or leaving the page
 clears the in-memory key. A rejected key stops live activity and clears the
-displayed result. Requests omit cookies, reject redirects, and send keys only to
-the origin explicitly selected in the connection form.
+displayed result, on every view. Requests omit cookies, reject redirects, and
+send keys only to the origin explicitly selected in the connection form.
 
-Saved query settings and the color theme persist locally. Anyone with access to
-that browser profile can read saved metric names and filters. This dashboard does
+Saved query settings and the colour theme persist locally. Anyone with access to
+that browser profile can read saved metric names and filters. The console does
 not add a user-management system or read-only key scopes: Fluxgate's existing
 tenant key can both read and ingest through the corresponding service APIs.
 
+Everything the API returns is treated as untrusted before it is drawn. Metric
+names, label values, batch IDs, decoder messages and payload previews are
+escaped, responses are checked for shape and bounded in size, and a dead-letter
+ID is checked against the form the API issues before it becomes part of a
+request path.
+
 ## Development and checks
 
-Dashboard assets live in `internal/dashboard/web/`. Go embeds those files; the
-documentation build copies the same files into `/dashboard/` on Vercel. Changes
-therefore reach both distributions without maintaining separate implementations.
-The Docker context explicitly allows these application assets.
+Console assets live in `internal/dashboard/web/`: `index.html`,
+`dashboard.css`, `theme.js` (applies a saved theme before first paint), and the
+modules `app.js`, `core.js` (logic with no DOM, testable in Node), `ui.js`,
+`deadletters.js` and `demo.js`. Go embeds those files; the documentation build
+copies the same files into `/dashboard/` on Vercel. Changes therefore reach both
+distributions without maintaining separate implementations. The Docker context
+explicitly allows these application assets, and a test fails if the page loads a
+file the server does not embed.
 
-Run Go router/configuration tests and the documentation test suite when changing
-the dashboard. Browser checks cover demo exploration and a deterministic
-authenticated API fixture, including filters, failed credentials, stale request
-cancellation, live updates, saved views, exports, mobile layout, and accessibility.
-Real GCP deployment and workload qualification remain separate release gates.
+```sh
+npm --prefix site test            # unit tests for core.js, then the docs build
+npm --prefix site run test:browser
+```
+
+Browser checks cover the demo and a deterministic authenticated API fixture:
+filters, failed credentials, stale request cancellation, live updates and
+resume, saved views, exports, long ranges, the statistics table, every
+dead-letter state including an unread queue, a service without the route, a
+malformed answer, hostile content rendered as text, keyboard use, both themes,
+a phone-sized screen, and WCAG 2.1 AA audits of every view and dialog. Real GCP
+deployment and workload qualification remain separate release gates.
+
+To see real dead letters locally, follow
+[Producing a dead letter locally](development.md#producing-a-dead-letter-locally).

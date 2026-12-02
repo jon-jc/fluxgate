@@ -8,7 +8,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_ASSETS = tuple("internal/dashboard/web/" + name for name in
-                         ("index.html", "app.js", "core.js", "demo.js", "dashboard.css", "favicon.svg"))
+                         ("index.html", "app.js", "core.js", "demo.js", "ui.js", "deadletters.js",
+                          "theme.js", "dashboard.css", "favicon.svg"))
 
 
 def main():

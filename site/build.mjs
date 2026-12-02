@@ -49,9 +49,9 @@ const highlighter = await createHighlighter({
 
 const guides = [
   [
-    "Metrics dashboard",
+    "Console",
     "dashboard",
-    "Explore metrics, filter series, and follow live changes.",
+    "See every metric, chart it over time, and check for batches that were never stored.",
   ],
   [
     "Getting started",
@@ -511,7 +511,7 @@ pages.push({
     "The complete guide to ingesting, aggregating, and querying telemetry with Fluxgate.",
   source: null,
   hero: true,
-  body: `<div class="hero"><div class="eyebrow"><span class="dot"></span> FLUXGATE DOCUMENTATION <span class="version">v${e(spec.info.version)}</span></div><h1>Telemetry in.<br><span>Answers out.</span></h1><p>Build on a telemetry pipeline designed for durable ingestion, tenant isolation, and fast access to aggregated metrics.</p><div class="hero-actions"><a class="button primary" href="/guides/getting-started/">Start building <span aria-hidden="true">→</span></a><a class="button secondary" href="/dashboard/">Open dashboard ↗</a></div><div class="pipeline" aria-label="Pipeline: HTTP to Pub/Sub to PostgreSQL to REST and SSE"><span>HTTP</span><i>→</i><span>Pub/Sub</span><i>→</i><span>PostgreSQL</span><i>→</i><span>REST + SSE</span></div></div><section><div class="section-caption">YOUR NEXT STEP</div><div class="start-cards">${cards.map(([number, title, description, url]) => `<a class="start-card" href="${url}"><span class="card-number">${number}</span><h2>${title} <span aria-hidden="true">↗</span></h2><p>${description}</p></a>`).join("")}</div></section><section><div class="section-heading"><div><div class="section-caption">THE CONTRACT</div><h2 id="api">One API. Eight endpoints.</h2></div><a href="/openapi.yaml" download>OpenAPI 3.1 ↓</a></div><p>Separate write and read services. A shared, explicit contract.</p><div class="endpoint-list">${operationList}</div></section><section class="principles"><div><h2>Know what a response means.</h2><p>A successful ingest confirms publication. Queries return committed window totals. Live events replace totals; they don’t add to them.</p><a href="/guides/architecture/">Read the data guarantees →</a></div><div class="callout"><strong>Evidence before production.</strong><p>Explore measured emulator results and use the deployment acceptance record to qualify your own GCP workload.</p><a href="/guides/capacity-results/">View measured results →</a></div></section>`,
+  body: `<div class="hero"><div class="eyebrow"><span class="dot"></span> FLUXGATE DOCUMENTATION <span class="version">v${e(spec.info.version)}</span></div><h1>Telemetry in.<br><span>Answers out.</span></h1><p>Build on a telemetry pipeline designed for durable ingestion, tenant isolation, and fast access to aggregated metrics.</p><div class="hero-actions"><a class="button primary" href="/guides/getting-started/">Start building <span aria-hidden="true">→</span></a><a class="button secondary" href="/dashboard/">Open the console ↗</a></div><div class="pipeline" aria-label="Pipeline: HTTP to Pub/Sub to PostgreSQL to REST and SSE"><span>HTTP</span><i>→</i><span>Pub/Sub</span><i>→</i><span>PostgreSQL</span><i>→</i><span>REST + SSE</span></div></div><section><div class="section-caption">YOUR NEXT STEP</div><div class="start-cards">${cards.map(([number, title, description, url]) => `<a class="start-card" href="${url}"><span class="card-number">${number}</span><h2>${title} <span aria-hidden="true">↗</span></h2><p>${description}</p></a>`).join("")}</div></section><section><div class="section-heading"><div><div class="section-caption">THE CONTRACT</div><h2 id="api">One API. Eight endpoints.</h2></div><a href="/openapi.yaml" download>OpenAPI 3.1 ↓</a></div><p>Separate write and read services. A shared, explicit contract.</p><div class="endpoint-list">${operationList}</div></section><section class="principles"><div><h2>Know what a response means.</h2><p>A successful ingest confirms publication. Queries return committed window totals. Live events replace totals; they don’t add to them.</p><a href="/guides/architecture/">Read the data guarantees →</a></div><div class="callout"><strong>Evidence before production.</strong><p>Explore measured emulator results and use the deployment acceptance record to qualify your own GCP workload.</p><a href="/guides/capacity-results/">View measured results →</a></div></section>`,
 });
 pages.push({
   route: "/api-reference/",
@@ -642,6 +642,9 @@ for (const file of [
   "app.js",
   "core.js",
   "demo.js",
+  "ui.js",
+  "deadletters.js",
+  "theme.js",
   "dashboard.css",
   "favicon.svg",
 ]) {
