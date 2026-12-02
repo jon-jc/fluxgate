@@ -182,7 +182,10 @@ type api2Config struct {
 func TestDashboardAndCORSKeepTenantAuthentication(t *testing.T) {
 	const origin = "https://fluxgate-docs.vercel.app"
 	h := newQueryHarness(t, func(c *api2Config) { c.origins = []string{origin} })
-	for _, path := range []string{"/dashboard/", "/dashboard/app.js", "/dashboard/core.js"} {
+	for _, path := range []string{
+		"/dashboard/", "/dashboard/app.js", "/dashboard/core.js",
+		"/dashboard/ui.js", "/dashboard/deadletters.js", "/dashboard/theme.js",
+	} {
 		rec := httptest.NewRecorder()
 		h.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self'") {

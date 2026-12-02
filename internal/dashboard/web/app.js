@@ -1,28 +1,47 @@
 import {
   APIClient,
+  MAX_CHARTED,
   SSEParser,
-  colors,
+  catalogCSV,
   chartSegments,
   csv,
+  deadLetterVerdict,
   decimate,
   endpoint,
   format,
+  formatCount,
+  formatDuration,
+  formatExact,
+  isLiveRange,
   labelOf,
+  mergeStatistics,
+  niceTicks,
   normalizeResult,
   queryParams,
+  rangeById,
+  relativeTime,
+  statisticsCSV,
+  statisticsFor,
+  tickDecimals,
+  timeTickLabel,
+  timeTicks,
+  utc,
 } from "./core.js";
 import { DemoClient } from "./demo.js";
+import { createDeadLetters } from "./deadletters.js";
+import {
+  $,
+  $$,
+  download,
+  escape,
+  fitTable,
+  icon,
+  notice,
+  openDialog,
+  timeAgo,
+  toast,
+} from "./ui.js";
 
-const $ = (selector) => document.querySelector(selector);
-const $$ = (selector) => [...document.querySelectorAll(selector)];
-const escape = (value) =>
-  String(value ?? "").replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ],
-  );
 const time = (value) =>
   new Intl.DateTimeFormat("en-GB", {
     hour: "2-digit",
@@ -36,6 +55,42 @@ const shortTime = (value) =>
     minute: "2-digit",
     timeZone: "UTC",
   }).format(new Date(value));
+
+const views = {
+  overview: {
+    title: "Overview",
+    description:
+      "What you have, how fresh it is, and whether anything was lost.",
+    sections: ["overview", "explorer"],
+  },
+  data: {
+    title: "All data",
+    description: "Every metric this workspace holds. Select one to chart it.",
+    sections: ["data"],
+  },
+  explore: {
+    title: "Explore",
+    description:
+      "Chart any metric over minutes or a year, and read every value behind the line.",
+    sections: ["explorer"],
+  },
+  activity: {
+    title: "Live activity",
+    description: "Changes to the selected metric, as they are committed.",
+    sections: ["activity"],
+  },
+  deadletters: {
+    title: "Dead letters",
+    description: "Batches that were accepted but could not be stored.",
+    sections: ["deadletters"],
+  },
+  saved: {
+    title: "Saved views",
+    description: "Queries you kept, ready to run again.",
+    sections: ["saved"],
+  },
+};
+
 const state = {
   mode: "demo",
   client: new DemoClient(),
@@ -47,7 +102,13 @@ const state = {
     range: "1h",
     filters: {},
   },
-  visible: new Set(),
+  // Which series are charted, and the colour slot each one holds. A series
+  // keeps its slot for as long as it stays charted, so a filter or a refresh
+  // never repaints the lines that survive it.
+  slots: new Map(),
+  // The series the last result held, so the next one can tell a series that
+  // has just arrived from one the reader chose to hide.
+  known: new Set(),
   view: "overview",
   page: 0,
   table: "series",
@@ -56,6 +117,11 @@ const state = {
   saved: [],
   session: 0,
   chart: null,
+  cards: [],
+  // Every statistic of every window in the current result, once asked for.
+  stats: null,
+  catalog: { search: "", kind: "", sort: "metric", direction: 1 },
+  deadLetters: { status: "idle" },
 };
 let queryController,
   catalogController,
@@ -68,6 +134,8 @@ let queryController,
   refreshTimer,
   cardController,
   cardVersion = 0,
+  statsController,
+  statsVersion = 0,
   lastRefresh = 0,
   pendingSharedView = null;
 try {
@@ -84,28 +152,7 @@ try {
 } catch {
   state.saved = [];
 }
-try {
-  document.documentElement.dataset.theme =
-    localStorage.getItem("fluxgate.dashboard.theme") || "dark";
-} catch {
-  /* Storage is optional. */
-}
 
-function toast(message) {
-  $("#toast").textContent = message;
-  $("#toast").classList.add("visible");
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => $("#toast").classList.remove("visible"), 3200);
-}
-function notice(target, text, error = false) {
-  target.textContent = text;
-  target.hidden = !text;
-  target.classList.toggle("error", error);
-}
-function openDialog(id) {
-  const dialog = $(id);
-  if (!dialog.open) dialog.showModal();
-}
 $$(".close-dialog").forEach((button) =>
   button.addEventListener("click", () => button.closest("dialog").close()),
 );
@@ -117,62 +164,69 @@ $$("dialog").forEach((dialog) =>
 $("#connection-dialog").addEventListener("close", () => {
   $("#api-key").value = "";
 });
+if (/Mac|iPhone|iPad/.test(navigator.platform || ""))
+  $("#command-button kbd").textContent = "⌘ K";
+
+// --- Views ------------------------------------------------------------------
 
 function setView(view) {
+  if (!views[view]) view = "overview";
+  const previous = state.view;
   state.view = view;
-  const titles = {
-    overview: [
-      "A pulse on your system.",
-      "Explore every signal. Follow every change.",
-    ],
-    explore: [
-      "Follow the signal.",
-      "Query committed rollups. Inspect every series.",
-    ],
-    activity: [
-      "Watch it happen.",
-      "Follow new and corrected windows as they are committed.",
-    ],
-    saved: [
-      "Your next investigation.",
-      "Return to the queries that matter to you.",
-    ],
-  };
-  $("#page-title").textContent = titles[view][0];
-  $("#page-description").textContent = titles[view][1];
-  $("#breadcrumb").textContent = {
-    overview: "Overview",
-    explore: "Metric explorer",
-    activity: "Live activity",
-    saved: "Saved views",
-  }[view];
+  $("#page-title").textContent = views[view].title;
+  $("#page-description").textContent = views[view].description;
+  document.title = `${views[view].title} · Fluxgate console`;
   $$("[data-view]").forEach((button) => {
     if (button.dataset.view === view)
       button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
-  $("#overview-section").hidden = view !== "overview";
-  $("#catalog-section").hidden = view !== "overview";
-  $("#explorer-section").hidden = !["overview", "explore"].includes(view);
-  $("#activity-section").hidden = view !== "activity";
-  $("#saved-section").hidden = view !== "saved";
+  for (const section of [
+    "overview",
+    "explorer",
+    "data",
+    "activity",
+    "deadletters",
+    "saved",
+  ])
+    $(`#${section}-section`).hidden = !views[view].sections.includes(section);
+  // The address remembers the view, so a reload or a shared link lands on it.
+  try {
+    history.replaceState(
+      null,
+      "",
+      view === "overview"
+        ? location.pathname + location.search
+        : `#view=${view}`,
+    );
+  } catch {
+    /* Some embedded contexts forbid it; the view still changes. */
+  }
   if (view === "activity" && !state.live) startLive();
+  if (view === "deadletters") deadLetters.show();
+  else if (previous === "deadletters") deadLetters.hide();
   renderSaved();
   renderActivity();
+  renderData();
   if (!$("#explorer-section").hidden) renderChart();
 }
 $$("[data-view]").forEach((button) =>
   button.addEventListener("click", () => setView(button.dataset.view)),
 );
 $("#theme").addEventListener("click", () => {
-  const theme =
-    document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  const current =
+    document.documentElement.dataset.theme ||
+    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const theme = current === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
   try {
     localStorage.setItem("fluxgate.dashboard.theme", theme);
-  } catch {}
-  renderChart();
+  } catch {
+    /* The choice then lasts for this visit only. */
+  }
 });
+
+// --- Connection -------------------------------------------------------------
 
 function updateConnection() {
   const demo = state.mode === "demo",
@@ -186,19 +240,24 @@ function updateConnection() {
   $("#workspace-description").textContent = demo
     ? "Synthetic telemetry"
     : connected
-      ? new URL(state.client.origin).hostname
+      ? new URL(state.client.origin).host
       : "Reconnect to read data";
   $("#connection-summary").textContent = demo
     ? "Demo · no server connected"
     : connected
       ? "API connected · tenant scoped"
       : "No connection";
+  $("#connection-dot").className = demo
+    ? "dot demo"
+    : connected
+      ? "dot on"
+      : "dot";
   $("#footer-mode").textContent = demo
     ? "Synthetic demo data"
     : connected
       ? "Your tenant’s API data"
       : "Disconnected";
-  $("#connect").textContent = connected ? "Manage connection" : "⊕ Connect API";
+  $("#connect").textContent = connected ? "Manage connection" : "Connect API";
   $("#saved-count").textContent = state.saved.length;
 }
 function showConnection() {
@@ -220,10 +279,13 @@ function resetSession(client, mode) {
   queryController?.abort();
   catalogController?.abort();
   cardController?.abort();
+  statsController?.abort();
   if (state.client instanceof APIClient) state.client.token = "";
   state.session++;
   queryVersion++;
   cardVersion++;
+  statsVersion++;
+  state.stats = null;
   document.body.classList.remove("loading");
   $("#query-form button[type=submit]").disabled = false;
   state.client = client;
@@ -231,16 +293,20 @@ function resetSession(client, mode) {
   state.result = null;
   state.metrics = [];
   state.events = [];
-  state.visible.clear();
+  state.cards = [];
+  state.slots.clear();
+  state.known.clear();
   state.settings.filters = {};
   state.settings.metric = "";
   notice($("#global-notice"), "");
   notice($("#query-notice"), "");
+  deadLetters.reset();
   updateConnection();
   renderChart();
   renderActivity();
   renderCards([]);
-  renderCatalog();
+  renderHealth();
+  renderData();
 }
 $("#connection-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -269,6 +335,7 @@ $("#connection-form").addEventListener("submit", async (event) => {
     }
     applyCatalog(catalog);
     setView("overview");
+    deadLetters.start();
     await runQuery();
     loadCards();
     toast("Connected. Queries are scoped to your API key’s tenant.");
@@ -280,15 +347,17 @@ $("#connection-form").addEventListener("submit", async (event) => {
         : error.message;
   } finally {
     button.disabled = false;
-    button.textContent = "Connect workspace →";
+    button.textContent = "Connect workspace";
     $("#api-key").value = "";
   }
 });
 $("#use-demo").addEventListener("click", () => {
   $("#connection-dialog").close();
   resetSession(new DemoClient(), "demo");
-  loadCatalog();
+  loadCatalog({ start: true });
 });
+
+// --- Catalog ----------------------------------------------------------------
 
 function validateCatalog(data) {
   if (
@@ -314,6 +383,22 @@ function defaultAggregation(metric) {
         : "last")
   );
 }
+// Metrics in the order a reader most likely wants them: the ones reporting
+// most recently first. The catalog arrives sorted by name, and a workspace's
+// first names alphabetically are as likely to be last month's experiment as
+// today's traffic. Ties keep the catalog's order.
+function byRecency(metrics) {
+  const newest = (metric) => {
+    const at = Date.parse(metric.newest_window);
+    return Number.isFinite(at) ? at : -Infinity;
+  };
+  return metrics
+    .map((metric, index) => ({ metric, index }))
+    .sort(
+      (a, b) => newest(b.metric) - newest(a.metric) || a.index - b.index,
+    )
+    .map(({ metric }) => metric);
+}
 function applyCatalog(data) {
   validateCatalog(data);
   state.metrics = data.metrics;
@@ -325,24 +410,26 @@ function applyCatalog(data) {
         new Option(state.settings.metric, state.settings.metric),
       );
     } else {
-      state.settings.metric = names[0] || "";
-      state.settings.aggregation = defaultAggregation(data.metrics[0]);
+      const [first] = byRecency(data.metrics);
+      state.settings.metric = first?.metric || "";
+      state.settings.aggregation = defaultAggregation(first);
     }
   }
   syncControls();
-  renderCatalog();
+  renderHealth();
+  renderData();
   if (!names.length)
     notice(
       $("#global-notice"),
       "No retained metrics were found for this tenant. Ingest data, wait for an aggregation checkpoint, then refresh.",
     );
-  else if (names.length >= 1000)
+  else if (data.metrics.length >= 1000)
     notice(
       $("#global-notice"),
       "Catalog reached the 1,000-entry discovery limit. This is a bounded list, not a complete tenant inventory.",
     );
 }
-async function loadCatalog() {
+async function loadCatalog({ start = false } = {}) {
   if (!state.client) return showConnection();
   const client = state.client;
   catalogController?.abort();
@@ -351,6 +438,8 @@ async function loadCatalog() {
     const data = await client.metrics(catalogController.signal);
     if (client !== state.client) return;
     applyCatalog(data);
+    if (start) deadLetters.start();
+    else deadLetters.refresh();
     await runQuery();
     loadCards();
   } catch (error) {
@@ -416,7 +505,32 @@ function rejectKey(error) {
   );
   return true;
 }
-async function runQuery() {
+
+// --- Query ------------------------------------------------------------------
+
+function takeSlot(key) {
+  const used = new Set(state.slots.values());
+  for (let slot = 0; slot < MAX_CHARTED; slot++)
+    if (!used.has(slot)) {
+      state.slots.set(key, slot);
+      return true;
+    }
+  return false;
+}
+// A metric with a handful of series shows them all; one with many starts
+// with six, since eight lines is where a chart stops being readable.
+const defaultCharted = (result) =>
+  result.series.length <= MAX_CHARTED ? MAX_CHARTED : 6;
+function chartDefaults(result) {
+  for (const series of result.series.slice(0, defaultCharted(result)))
+    takeSlot(series.key);
+}
+const slotClass = (key) =>
+  state.slots.has(key) ? `s${state.slots.get(key) + 1}` : "";
+
+// `background` marks a refresh the reader did not ask for: a live update
+// reconciling the chart. It must not set off a dozen further reads.
+async function runQuery({ background = false } = {}) {
   if (!state.client || !state.settings.metric) {
     renderChart();
     return;
@@ -445,21 +559,35 @@ async function runQuery() {
     const sameMetric = state.result?.metric === result.metric;
     state.result = result;
     state.page = 0;
-    if (!sameMetric)
-      state.visible = new Set(
-        result.series.slice(0, 6).map((series) => series.key),
-      );
-    else {
-      const hadSelection = state.visible.size > 0;
-      state.visible = new Set(
-        [...state.visible].filter((key) =>
-          result.series.some((series) => series.key === key),
-        ),
-      );
-      if (hadSelection && !state.visible.size)
-        state.visible = new Set(
-          result.series.slice(0, 6).map((series) => series.key),
-        );
+    if (!sameMetric) {
+      state.slots.clear();
+      chartDefaults(result);
+    } else {
+      const hadSelection = state.slots.size > 0;
+      for (const key of [...state.slots.keys()])
+        if (!result.series.some((series) => series.key === key))
+          state.slots.delete(key);
+      // A series the last result did not hold has just arrived: a filter was
+      // removed, or it began reporting. It is charted while there is room.
+      // One that was there and is not charted was hidden on purpose.
+      for (const series of result.series)
+        if (
+          hadSelection &&
+          !state.known.has(series.key) &&
+          state.slots.size < defaultCharted(result)
+        )
+          takeSlot(series.key);
+      if (hadSelection && !state.slots.size) chartDefaults(result);
+    }
+    state.known = new Set(result.series.map((series) => series.key));
+    if (state.stats) {
+      // The statistics describe the result they were read for. A refresh the
+      // reader asked for reads them again; a live one only says they are old.
+      if (background && !state.stats.loading) state.stats.stale = true;
+      else {
+        statsController?.abort();
+        state.stats = null;
+      }
     }
     const warnings = [
       result.truncated
@@ -473,7 +601,8 @@ async function runQuery() {
     $("#refresh-status").textContent = `Updated ${shortTime(Date.now())} UTC`;
     lastRefresh = Date.now();
     renderChart();
-    renderTable();
+    if (state.table === "stats" && !state.stats) loadStatistics();
+    else renderTable();
   } catch (error) {
     if (
       version !== queryVersion ||
@@ -521,6 +650,7 @@ $("#metric").addEventListener("change", () => {
   );
   state.settings.filters = {};
   syncControls();
+  renderCards(state.cards);
   runQuery();
   restartLive();
 });
@@ -532,42 +662,140 @@ $$("[data-range]").forEach((button) =>
   button.addEventListener("click", () => {
     state.settings.range = button.dataset.range;
     if (state.settings.range === "custom") {
-      stopLive();
       state.settings.from ||= new Date(Date.now() - 3600000).toISOString();
       state.settings.to ||= new Date().toISOString();
     }
+    // Live events describe stored windows; a merged or historical range has
+    // nothing for them to update.
+    if (!isLiveRange(state.settings.range)) stopLive();
     syncControls();
     if (state.settings.range !== "custom") runQuery();
   }),
 );
 $("#refresh").addEventListener("click", () => loadCatalog());
 
-function renderCatalog() {
-  $("#catalog-count").textContent = state.metrics.length;
-  $("#catalog").innerHTML = state.metrics
-    .slice(0, 12)
-    .map(
-      (metric, i) =>
-        `<button class="catalog-card" data-metric-index="${i}"><span class="kind-badge">${escape(metric.kind)}</span><h3>${escape(metric.metric)}</h3><p><span>${format(metric.series_count, 0)} retained series</span><span aria-hidden="true">↗</span></p></button>`,
-    )
-    .join("");
-  $("#catalog-note").textContent =
-    state.metrics.length > 12
-      ? `Showing 12 of ${state.metrics.length} discovered metric/kind entries. Use Find a metric to explore the rest. Discovery is capped at 1,000 entries.`
-      : "Discovery reflects retained data, not process health. Empty windows are not filled with zeroes.";
-  $("#catalog")
-    .querySelectorAll("[data-metric-index]")
-    .forEach((button) =>
-      button.addEventListener("click", () =>
-        selectMetric(state.metrics[Number(button.dataset.metricIndex)]),
-      ),
+// --- Overview ---------------------------------------------------------------
+
+function deadLetterTile() {
+  const { status, summary } = state.deadLetters;
+  const tile = (tone, name, value, note) =>
+    `<button class="health-tile${tone ? ` tone-${tone}` : ""}${tone === "critical" || tone === "warning" ? " alarm" : ""}" data-goto="deadletters"><span class="tile-label">Dead letters</span><span class="tile-icon">${icon(name)}</span><strong class="tile-value">${value}</strong><span class="tile-note">${note}</span></button>`;
+  if (status === "unavailable")
+    return tile("", "info", "—", "Not listed by this query service");
+  if (status === "error")
+    return tile("warning", "warning", "Unknown", "Could not be checked");
+  if (status !== "ready")
+    return tile("", "clock", "…", "Checking the dead-letter queue");
+  const verdict = deadLetterVerdict(summary);
+  if (verdict.key === "open")
+    return tile(
+      "critical",
+      "critical",
+      `${formatCount(summary.open)}<small>open</small>`,
+      `${formatCount(summary.openPoints)} ${summary.openPoints === 1 ? "point" : "points"} accepted but not stored`,
     );
+  if (verdict.key === "unchecked")
+    return tile(
+      "warning",
+      "warning",
+      "Not checked",
+      "The dead-letter queue is not being read",
+    );
+  return tile(
+    "good",
+    "good",
+    "None",
+    `Queue last read ${timeAgo(summary.checkedAt)}`,
+  );
+}
+function renderHealth() {
+  const metrics = state.metrics;
+  const names = new Set(metrics.map((metric) => metric.metric));
+  const newest = Math.max(
+    ...metrics
+      .map((metric) => Date.parse(metric.newest_window))
+      .filter(Number.isFinite),
+    -Infinity,
+  );
+  const series = metrics.reduce(
+    (sum, metric) =>
+      sum + (Number.isFinite(metric.series_count) ? metric.series_count : 0),
+    0,
+  );
+  const kinds = ["counter", "gauge", "histogram"]
+    .map((kind) => [kind, metrics.filter((m) => m.kind === kind).length])
+    .filter(([, count]) => count)
+    .map(([kind, count]) => `${count} ${kind}${count === 1 ? "" : "s"}`)
+    .join(" · ");
+  const tile = (label, name, value, note) =>
+    `<button class="health-tile" data-goto="data"><span class="tile-label">${label}</span><span class="tile-icon">${icon(name)}</span><strong class="tile-value">${value}</strong><span class="tile-note">${note}</span></button>`;
+  $("#health-grid").innerHTML = [
+    deadLetterTile(),
+    tile(
+      "Latest data",
+      "clock",
+      Number.isFinite(newest) ? timeAgo(newest) : "No data",
+      Number.isFinite(newest)
+        ? `${utc(newest, { seconds: false })} UTC`
+        : state.client
+          ? "Nothing is stored for this workspace yet"
+          : "Connect to read data",
+    ),
+    tile(
+      "Metrics",
+      "data",
+      formatCount(names.size),
+      kinds || "No metrics yet",
+    ),
+    tile(
+      "Series",
+      "series",
+      formatCount(series),
+      metrics.length >= 1000
+        ? "At least: the list stops at 1,000 entries"
+        : "Distinct label combinations",
+    ),
+  ].join("");
+  // The badge beside “Dead letters” is the one count in the rail that is an
+  // alarm. It shows only when there is something to act on.
+  const badge = $("#deadletter-count");
+  const { status, summary } = state.deadLetters;
+  const verdict = status === "ready" ? deadLetterVerdict(summary) : null;
+  badge.hidden = !verdict || verdict.key === "clear";
+  badge.className = `count ${verdict?.key === "open" ? "alert" : "warn"}`;
+  badge.textContent = verdict?.key === "open" ? formatCount(summary.open) : "!";
+  badge.title =
+    verdict?.key === "open"
+      ? `${formatCount(summary.open)} need attention`
+      : "The dead-letter queue is not being read";
+  $("#data-count").textContent = formatCount(names.size);
+}
+$("#health-grid").addEventListener("click", (event) => {
+  const tile = event.target.closest("[data-goto]");
+  if (tile) setView(tile.dataset.goto);
+});
+
+// A ratio needs its third decimal; "duration" merely contains the word.
+const digitsFor = (metric) => (/(^|[._])ratio($|[._])/.test(metric) ? 3 : 1);
+function unitOf(metric) {
+  return metric.endsWith("_ms")
+    ? "ms"
+    : metric.endsWith("_percent")
+      ? "%"
+      : metric.endsWith("_seconds")
+        ? "s"
+        : "";
 }
 function selectMetric(metric) {
   state.settings.metric = metric.metric;
   state.settings.aggregation = defaultAggregation(metric);
   state.settings.filters = {};
+  if (
+    ![...$("#metric").options].some((option) => option.value === metric.metric)
+  )
+    $("#metric").add(new Option(metric.metric, metric.metric));
   syncControls();
+  renderCards(state.cards);
   setView("explore");
   runQuery();
   restartLive();
@@ -582,7 +810,11 @@ async function loadCards() {
   const cards = [];
   // Sequential reads leave the query service's bounded request slots available
   // to the main chart and other users; cards never fan out unbounded requests.
-  for (const metric of state.metrics.slice(0, 4)) {
+  const recent = byRecency(state.metrics).filter(
+    (metric, index, all) =>
+      all.findIndex((other) => other.metric === metric.metric) === index,
+  );
+  for (const metric of recent.slice(0, 4)) {
     try {
       const data = normalizeResult(
         await client.query(
@@ -608,22 +840,36 @@ async function loadCards() {
   }
 }
 function renderCards(cards) {
+  state.cards = cards;
   $("#stat-grid").innerHTML = cards
     .map(({ metric, data, error }, i) => {
-      const points = data?.series[0]?.points || [],
+      const first = data?.series[0],
+        points = first?.points || [],
         value = points.at(-1)?.v;
       const values = points.map((point) => point.v),
         min = Math.min(...values),
         max = Math.max(...values);
-      const coordinates = points.length
-        ? decimate(points, 60)
-            .map(
-              (point, index, list) =>
-                `${(index / Math.max(1, list.length - 1)) * 140},${39 - ((point.v - min) / (max - min || 1)) * 32}`,
-            )
-            .join(" ")
-        : "";
-      return `<button class="stat-card${state.settings.metric === metric.metric ? " selected" : ""}" data-card="${i}"><span class="stat-top"><span>${escape(metric.title || metric.metric)}</span><span class="stat-icon" aria-hidden="true">${["⌁", "◷", "▤", "↯"][i]}</span></span><strong class="stat-number">${format(value, metric.metric.includes("ratio") ? 3 : 1)}${metric.metric.endsWith("_ms") && Number.isFinite(value) ? "<small> ms</small>" : ""}</strong><span class="stat-meta">${escape(error || `${defaultAggregation(metric)} · latest window`)}</span><span class="stat-kind">${data?.truncated ? "PARTIAL RESULT · " : ""}FIRST SERIES · LAST HOUR</span><svg class="stat-spark" viewBox="0 0 140 45" aria-hidden="true"><polyline points="${coordinates}" fill="none" stroke="${colors[i]}" stroke-width="1.7"/></svg></button>`;
+      const sampled = decimate(points, 60);
+      const y = (v) => 40 - ((v - min) / (max - min || 1)) * 36;
+      const coordinates = sampled
+        .map(
+          (point, index) =>
+            `${((index / Math.max(1, sampled.length - 1)) * 240).toFixed(1)},${y(point.v).toFixed(1)}`,
+        )
+        .join(" ");
+      const unit = unitOf(metric.metric);
+      const others = (data?.series.length || 0) - 1;
+      const caption = error
+        ? error
+        : !first
+          ? "No data in the last hour"
+          : `${labelOf(first)}${others > 0 ? ` · +${others} more series` : ""}`;
+      // The sparkline is context for the number, so it is drawn in grey; only
+      // the latest point, the one the number reports, takes the accent.
+      const spark = points.length
+        ? `<span class="stat-spark" aria-hidden="true"><svg viewBox="0 0 240 44" preserveAspectRatio="none"><polyline points="${coordinates}" vector-effect="non-scaling-stroke"/></svg><i style="top:${((y(points.at(-1).v) / 44) * 100).toFixed(1)}%"></i></span>`
+        : '<span class="stat-spark" aria-hidden="true"></span>';
+      return `<button class="stat-card${state.settings.metric === metric.metric ? " selected" : ""}" data-card="${i}"><span class="stat-label"><span>${escape(metric.title || metric.metric)}</span><span class="kind-badge">${escape(metric.kind)}</span></span><strong class="stat-number">${format(value, digitsFor(metric.metric))}${unit && Number.isFinite(value) ? `<small>${unit}</small>` : ""}</strong><span class="stat-meta">${escape(`${defaultAggregation(metric)} · latest window${data?.truncated ? " · partial result" : ""}`)}</span><span class="stat-meta" title="${escape(caption)}">${escape(caption)}</span>${spark}</button>`;
     })
     .join("");
   $("#stat-grid")
@@ -635,10 +881,148 @@ function renderCards(cards) {
     );
 }
 
+// --- All data ---------------------------------------------------------------
+
+function catalogRows() {
+  const { search, kind, sort, direction } = state.catalog;
+  const query = search.trim().toLowerCase();
+  const value = (metric) => {
+    const oldest = Date.parse(metric.oldest_window),
+      newest = Date.parse(metric.newest_window);
+    return {
+      metric: metric.metric.toLowerCase(),
+      kind: metric.kind,
+      series: Number.isFinite(metric.series_count) ? metric.series_count : -1,
+      oldest: Number.isFinite(oldest) ? oldest : -Infinity,
+      newest: Number.isFinite(newest) ? newest : -Infinity,
+      span:
+        Number.isFinite(oldest) && Number.isFinite(newest)
+          ? newest - oldest
+          : -Infinity,
+    }[sort];
+  };
+  return state.metrics
+    .map((metric, index) => ({ metric, index }))
+    .filter(
+      ({ metric }) =>
+        (!kind || metric.kind === kind) &&
+        (!query || metric.metric.toLowerCase().includes(query)),
+    )
+    .sort((a, b) => {
+      const left = value(a.metric),
+        right = value(b.metric);
+      const order =
+        typeof left === "string" ? left.localeCompare(right) : left - right;
+      return (
+        (order || a.metric.metric.localeCompare(b.metric.metric)) * direction
+      );
+    });
+}
+function renderData() {
+  if ($("#data-section").hidden) return;
+  const rows = catalogRows(),
+    all = state.metrics;
+  const names = new Set(all.map((metric) => metric.metric)).size;
+  const series = all.reduce(
+    (sum, metric) =>
+      sum + (Number.isFinite(metric.series_count) ? metric.series_count : 0),
+    0,
+  );
+  const stamps = (field) =>
+    all.map((metric) => Date.parse(metric[field])).filter(Number.isFinite);
+  const oldest = Math.min(...stamps("oldest_window")),
+    newest = Math.max(...stamps("newest_window"));
+  $("#data-summary").innerHTML = all.length
+    ? `<b>${formatCount(names)}</b> ${names === 1 ? "metric" : "metrics"} in <b>${formatCount(series)}</b> series${Number.isFinite(oldest) && Number.isFinite(newest) ? `, with data from <b>${utc(oldest, { seconds: false })} UTC</b> to <b>${timeAgo(newest)}</b>` : ""}.`
+    : "";
+  $$("#data-table th").forEach((header) => {
+    const key = header.querySelector("[data-sort]")?.dataset.sort;
+    if (!key) return;
+    if (key === state.catalog.sort)
+      header.setAttribute(
+        "aria-sort",
+        state.catalog.direction === 1 ? "ascending" : "descending",
+      );
+    else header.removeAttribute("aria-sort");
+  });
+  $$("#data-section [data-kind]").forEach((button) =>
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.kind === state.catalog.kind),
+    ),
+  );
+  $("#data-export").disabled = !rows.length;
+  const now = Date.now();
+  $("#data-rows").innerHTML = rows.length
+    ? rows
+        .map(({ metric, index }) => {
+          const first = Date.parse(metric.oldest_window),
+            last = Date.parse(metric.newest_window);
+          const known = Number.isFinite(first) && Number.isFinite(last);
+          return `<tr class="row-link" data-metric-index="${index}"><td class="wide" data-label="Metric"><span class="metric-name">${escape(metric.metric)}</span></td><td data-label="Kind"><span class="kind-badge">${escape(metric.kind)}</span></td><td data-label="Series" class="num">${Number.isFinite(metric.series_count) ? formatCount(metric.series_count) : "—"}</td><td data-label="First window">${Number.isFinite(first) ? `${utc(first, { seconds: false })}<span class="cell-sub">${escape(relativeTime(first, now))}</span>` : "—"}</td><td data-label="Latest window">${Number.isFinite(last) ? `<span class="fresh${now - last < 300000 ? " now" : ""}">${timeAgo(last)}</span><span class="cell-sub">${utc(last, { seconds: false })} UTC</span>` : "—"}</td><td data-label="History kept" class="num">${known ? (last > first ? formatDuration(last - first) : "One window") : "—"}</td><td class="open-cell"><button type="button" class="row-open" aria-label="${escape(`Chart ${metric.metric} (${metric.kind})`)}">${icon("chevron")}</button></td></tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="7" class="empty-cell"><div class="empty-state">${icon("data")}<strong>${all.length ? "No metric matches" : "No metrics yet"}</strong><p>${all.length ? "Clear the filter to see every metric in this workspace." : state.client ? "Send points to the ingest API, wait for the aggregator to commit a window, then refresh." : "Connect a query API to list its metrics."}</p></div></td></tr>`;
+  $("#data-note").textContent = all.length
+    ? `${rows.length === all.length ? "" : `Showing ${formatCount(rows.length)} of ${formatCount(all.length)}. `}A metric recorded as more than one kind has a row for each. Times are in UTC; “first window” is the oldest still kept, not when the metric first existed.${all.length >= 1000 ? " The list stops at 1,000 entries." : ""}`
+    : "";
+  fitTable($("#data-table"));
+}
+$("#data-search").addEventListener("input", (event) => {
+  state.catalog.search = event.target.value;
+  renderData();
+});
+$$("#data-section [data-kind]").forEach((button) =>
+  button.addEventListener("click", () => {
+    state.catalog.kind = button.dataset.kind;
+    renderData();
+  }),
+);
+$$("#data-table [data-sort]").forEach((button) =>
+  button.addEventListener("click", () => {
+    const key = button.dataset.sort;
+    if (state.catalog.sort === key) state.catalog.direction *= -1;
+    else {
+      state.catalog.sort = key;
+      // Text reads best A to Z; quantities and dates are usually wanted
+      // largest or newest first.
+      state.catalog.direction = ["metric", "kind"].includes(key) ? 1 : -1;
+    }
+    renderData();
+  }),
+);
+function openMetricRow(row) {
+  const metric = state.metrics[Number(row.dataset.metricIndex)];
+  if (metric) selectMetric(metric);
+}
+$("#data-rows").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-metric-index]");
+  if (row) openMetricRow(row);
+});
+$("#data-export").addEventListener("click", () => {
+  const rows = catalogRows().map(({ metric }) => metric);
+  if (!rows.length) return;
+  download(`fluxgate-${state.mode}-metrics.csv`, catalogCSV(rows));
+  toast(`Exported ${formatCount(rows.length)} rows of the metric list.`);
+});
+
+// --- Chart ------------------------------------------------------------------
+
+function stepText(result) {
+  return result.step
+    ? `${result.step} steps`
+    : state.settings.range === "custom"
+      ? "stored windows"
+      : "each stored window";
+}
 function renderChart() {
   const result = state.result,
     chart = $("#chart");
-  $("#chart-tooltip").hidden = true;
+  const reading =
+    document.activeElement === chart && state.chart?.cursor >= 0
+      ? state.chart.instants[state.chart.cursor]
+      : null;
+  hideHover();
   if (!result) {
     chart.replaceChildren();
     $("#legend").replaceChildren();
@@ -646,86 +1030,137 @@ function renderChart() {
     $("#chart-empty").innerHTML =
       "<strong>No query result yet</strong><p>Connect a query API or choose a metric from the demo workspace.</p>";
     $("#selected-value").textContent = "—";
+    $("#series-summary").textContent = "";
     state.chart = null;
     renderTable();
     return;
   }
-  const visible = result.series.filter((series) =>
-    state.visible.has(series.key),
-  );
+  const visible = result.series
+    .filter((series) => state.slots.has(series.key))
+    .sort((a, b) => state.slots.get(a.key) - state.slots.get(b.key));
   const all = visible.flatMap((series) => series.points);
   const width = Math.max(320, chart.clientWidth),
-    height = width < 500 ? 235 : 290;
-  const left = width < 500 ? 47 : 62,
-    right = width - 18,
-    top = 15,
-    bottom = height - 36;
+    height = width < 560 ? 250 : 320;
   const from = Date.parse(result.from),
     to = Date.parse(result.to);
-  let min = 0,
-    max = 1;
+
+  // The value axis starts at zero when the data sits in its lower half, so a
+  // count is drawn at its true size; a signal that hovers far from zero keeps
+  // its own range, or its movement would be a flat line.
+  let low = 0,
+    high = 1;
   if (all.length) {
-    min = all.reduce((value, point) => Math.min(value, point.v), Infinity);
-    max = all.reduce((value, point) => Math.max(value, point.v), -Infinity);
-    const padding = (max - min || Math.abs(max) || 1) * 0.13;
-    min = min >= 0 ? Math.max(0, min - padding) : min - padding;
-    max += padding;
+    low = all.reduce((value, point) => Math.min(value, point.v), Infinity);
+    high = all.reduce((value, point) => Math.max(value, point.v), -Infinity);
+    if (low > 0 && low <= high * 0.5) low = 0;
+    if (high < 0 && high >= low * 0.5) high = 0;
   }
+  const yTicks = niceTicks(low, high, height < 300 ? 4 : 5),
+    decimals = tickDecimals(yTicks),
+    yLabels = yTicks.map((value) => format(value, decimals));
+  const min = yTicks[0],
+    max = yTicks.at(-1);
+  const left =
+      Math.max(...yLabels.map((label) => label.length), 3) * 7.6 + 18,
+    right = width - 20,
+    top = 12,
+    bottom = height - 32;
   const x = (t) => left + ((t - from) / (to - from || 1)) * (right - left),
     y = (v) => bottom - ((v - min) / (max - min || 1)) * (bottom - top);
+
   chart.setAttribute("viewBox", `0 0 ${width} ${height}`);
   chart.setAttribute(
     "aria-label",
-    `${result.metric}, ${result.aggregation}, ${visible.length} visible series. Exact observations are available in the data table.`,
+    `${result.metric}, ${result.aggregation}, ${visible.length} charted series from ${utc(from, { seconds: false })} to ${utc(to, { seconds: false })} UTC. Every value is in the table below; use the arrow keys to read the chart point by point.`,
   );
-  const grid = Array.from({ length: 5 }, (_, i) => {
-    const value = min + ((max - min) * i) / 4,
-      py = y(value);
-    return `<line class="grid-line" x1="${left}" x2="${right}" y1="${py}" y2="${py}"/><text x="${left - 10}" y="${py + 3}" text-anchor="end">${escape(format(value))}</text>`;
-  }).join("");
-  const tickCount = width < 500 ? 4 : 7;
-  const ticks = Array.from({ length: tickCount }, (_, i) => {
-    const t = from + ((to - from) * i) / (tickCount - 1);
-    return `<text x="${x(t)}" y="${height - 11}" text-anchor="${i === 0 ? "start" : i === tickCount - 1 ? "end" : "middle"}">${shortTime(t)}</text>`;
-  }).join("");
-  const paths = visible
-    .map((series) => {
-      const index = result.series.indexOf(series),
-        segments = chartSegments(series.points);
-      return segments
-        .map((points) =>
-          points.length === 1
-            ? `<circle cx="${x(points[0].t)}" cy="${y(points[0].v)}" r="3" fill="${colors[index % colors.length]}"/>`
-            : `<path class="series-path" stroke="${colors[index % colors.length]}" d="${points.map((point, i) => `${i ? "L" : "M"}${x(point.t).toFixed(2)},${y(point.v).toFixed(2)}`).join(" ")}"/>`,
-        )
-        .join("");
+  const grid = yTicks
+    .map((value, i) => {
+      const py = y(value).toFixed(1);
+      return `<line class="${i === 0 ? "axis-line" : "grid-line"}" x1="${left}" x2="${right}" y1="${py}" y2="${py}"/><text x="${left - 10}" y="${py}" dy="0.32em" text-anchor="end">${escape(yLabels[i])}</text>`;
     })
     .join("");
-  chart.innerHTML = `${grid}${ticks}${paths}<line id="crosshair" x1="0" x2="0" y1="${top}" y2="${bottom}" stroke="var(--muted)" stroke-dasharray="3 4" visibility="hidden"/>`;
+  const { step, ticks } = timeTicks(from, to, width < 560 ? 4 : 7);
+  const timeAxis = ticks
+    .map((t) => {
+      const px = x(t);
+      const anchor =
+        px - left < 24 ? "start" : right - px < 24 ? "end" : "middle";
+      return `<text x="${px.toFixed(1)}" y="${height - 10}" text-anchor="${anchor}">${escape(timeTickLabel(t, step))}</text>`;
+    })
+    .join("");
+  const line = (points) =>
+    points
+      .map(
+        (point, i) =>
+          `${i ? "L" : "M"}${x(point.t).toFixed(2)},${y(point.v).toFixed(2)}`,
+      )
+      .join(" ");
+  const paths = visible
+    .map((series) => {
+      const cls = slotClass(series.key),
+        segments = chartSegments(series.points);
+      const marks = segments
+        .map((points) =>
+          points.length === 1
+            ? `<circle class="series-dot ${cls}" cx="${x(points[0].t).toFixed(2)}" cy="${y(points[0].v).toFixed(2)}" r="3.5"/>`
+            : `${
+                // A lone series gets a faint wash beneath it, when the axis
+                // starts at zero: a wash measures distance from the baseline,
+                // and from any other baseline it would overstate the change.
+                // With several series, washes would only muddy the lines.
+                visible.length === 1 && min === 0
+                  ? `<path class="series-area ${cls}" d="${line(points)} L${x(points.at(-1).t).toFixed(2)},${bottom} L${x(points[0].t).toFixed(2)},${bottom} Z"/>`
+                  : ""
+              }<path class="series-path ${cls}" d="${line(points)}"/>`,
+        )
+        .join("");
+      const last = series.points.at(-1);
+      // The end of each line is marked: it is the value the reader came for.
+      const end =
+        last && segments.at(-1)?.length > 1
+          ? `<circle class="series-dot ${cls}" cx="${x(last.t).toFixed(2)}" cy="${y(last.v).toFixed(2)}" r="4"/>`
+          : "";
+      return marks + end;
+    })
+    .join("");
+  chart.innerHTML = `${grid}${timeAxis}${paths}<line id="crosshair" x1="0" x2="0" y1="${top}" y2="${bottom}" visibility="hidden"/><g id="hover-dots"></g>`;
   $("#chart-empty").hidden = all.length > 0;
   if (!all.length)
     $("#chart-empty").innerHTML = result.series.length
-      ? "<strong>No series selected</strong><p>Enable a series in the legend or table to draw it.</p>"
+      ? "<strong>No series selected</strong><p>Turn a series on in the legend or the table to draw it.</p>"
       : "<strong>No observations in this range</strong><p>Try a wider time range, remove label filters, or use an aggregation supported by this metric kind.</p>";
   $("#chart-title").textContent = result.metric;
   $("#metric-kind").textContent = result.kind || "mixed";
   $("#chart-description").textContent =
-    `${result.aggregation} · window values · UTC`;
-  $("#selected-value").textContent = format(
-    visible[0]?.points.at(-1)?.v,
-    result.metric.includes("ratio") ? 3 : 1,
-  );
+    `${result.aggregation} · ${stepText(result)} · UTC`;
+  const unit = unitOf(result.metric);
+  const latest = visible[0]?.points.at(-1)?.v;
+  $("#selected-value").textContent =
+    format(latest, digitsFor(result.metric)) +
+    (unit && Number.isFinite(latest) ? ` ${unit}` : "");
+  $("#selected-value-label").textContent =
+    visible.length > 1
+      ? "Latest value · first charted series"
+      : "Latest value";
   $("#series-summary").textContent =
     `${visible.length} charted / ${result.series.length} returned`;
   $("#chart-footnote").textContent =
-    `Up to 12 series charted. ${result.pointCount > 600 ? "Chart simplified; exports retain all returned points. " : ""}Window totals may change.`;
-  $("#legend").innerHTML = result.series
-    .slice(0, 12)
-    .map(
-      (series, index) =>
-        `<button data-series="${index}" aria-pressed="${state.visible.has(series.key)}"><span class="swatch" style="background:${colors[index % colors.length]}"></span>${escape(labelOf(series))}${result.kind === "mixed" ? ` · ${escape(series.kind)}` : ""}</button>`,
-    )
-    .join("");
+    `${result.series.length > MAX_CHARTED ? `Up to ${MAX_CHARTED} series can be charted at once. ` : ""}${result.pointCount > 600 ? "The line is simplified for drawing; the table and exports keep every point. " : ""}Recent windows can still change as late data arrives.`;
+
+  // The legend lists what is charted first, then what could be.
+  const charted = visible.map((series) => series),
+    uncharted = result.series
+      .filter((series) => !state.slots.has(series.key))
+      .slice(0, Math.max(0, 12 - charted.length));
+  const single = result.series.length === 1;
+  $("#legend").innerHTML = single
+    ? ""
+    : [...charted, ...uncharted]
+        .map(
+          (series) =>
+            `<button class="${slotClass(series.key)}" data-series="${result.series.indexOf(series)}" aria-pressed="${state.slots.has(series.key)}"><span class="swatch"></span>${escape(labelOf(series))}${result.kind === "mixed" ? ` · ${escape(series.kind)}` : ""}</button>`,
+        )
+        .join("");
   $("#legend")
     .querySelectorAll("[data-series]")
     .forEach((button) =>
@@ -733,75 +1168,296 @@ function renderChart() {
         toggleSeries(Number(button.dataset.series)),
       ),
     );
-  state.chart = { x, y, left, right, from, to, width, height, visible };
+  // Every instant any charted series has a point at, for the keyboard.
+  const instants = [...new Set(all.map((point) => point.t))].sort(
+    (a, b) => a - b,
+  );
+  state.chart = {
+    x,
+    y,
+    left,
+    right,
+    from,
+    to,
+    width,
+    height,
+    visible,
+    instants,
+    instantPoints: instants.map((t, index) => ({ t, index })),
+    cursor: -1,
+  };
+  if (reading !== null && instants.length) {
+    const at = instants.indexOf(reading);
+    state.chart.cursor = at < 0 ? instants.length - 1 : at;
+    showHover(instants[state.chart.cursor]);
+  }
 }
 function toggleSeries(index) {
   const series = state.result?.series[index];
   if (!series) return;
-  if (state.visible.has(series.key)) state.visible.delete(series.key);
-  else {
-    if (state.visible.size >= 12)
-      return toast("Up to 12 series can be charted at once. Hide one first.");
-    state.visible.add(series.key);
-  }
+  if (state.slots.has(series.key)) state.slots.delete(series.key);
+  else if (!takeSlot(series.key))
+    return toast(
+      `Up to ${MAX_CHARTED} series can be charted at once. Hide one first.`,
+    );
   renderChart();
   renderTable();
 }
+function nearest(points, target) {
+  let lo = 0,
+    hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].t < target) lo = mid + 1;
+    else hi = mid;
+  }
+  const before = points[lo - 1],
+    after = points[lo];
+  return before && (!after || target - before.t < after.t - target)
+    ? before
+    : after;
+}
+function hideHover() {
+  $("#chart-tooltip").hidden = true;
+  $("#crosshair")?.setAttribute("visibility", "hidden");
+  $("#hover-dots")?.replaceChildren();
+}
+// One readout for the pointer and the keyboard: the crosshair marks an
+// instant, and the tooltip gives every charted series' value at it.
+function showHover(t, clientX) {
+  const data = state.chart;
+  if (!data) return;
+  const px = data.x(t);
+  const crosshair = $("#crosshair");
+  crosshair.setAttribute("x1", px);
+  crosshair.setAttribute("x2", px);
+  crosshair.setAttribute("visibility", "visible");
+  const rows = data.visible.map((series) => {
+    const point = nearest(series.points, t);
+    return { series, point: point && point.t === t ? point : null };
+  });
+  $("#hover-dots").innerHTML = rows
+    .filter((row) => row.point)
+    .map(
+      ({ series, point }) =>
+        `<circle class="hover-dot ${slotClass(series.key)}" cx="${px.toFixed(2)}" cy="${data.y(point.v).toFixed(2)}" r="4.5"/>`,
+    )
+    .join("");
+  const tooltip = $("#chart-tooltip");
+  tooltip.innerHTML = `<strong>${utc(t)} UTC</strong>${rows
+    .map(
+      ({ series, point }) =>
+        `<div class="tooltip-row ${slotClass(series.key)}"><i></i><span>${escape(labelOf(series))}</span><b>${point ? format(point.v, 3) : "No window"}</b></div>`,
+    )
+    .join("")}`;
+  tooltip.hidden = false;
+  const wrap = $("#chart-wrap").getBoundingClientRect(),
+    rect = $("#chart").getBoundingClientRect();
+  const at =
+    clientX === undefined
+      ? rect.left + (px / data.width) * rect.width
+      : clientX;
+  const room = wrap.right - at;
+  tooltip.style.left =
+    room > tooltip.offsetWidth + 24
+      ? `${at - wrap.left + 16}px`
+      : `${Math.max(8, at - wrap.left - tooltip.offsetWidth - 16)}px`;
+  tooltip.style.top = "12px";
+}
 $("#chart").addEventListener("pointermove", (event) => {
   const data = state.chart;
-  if (!data || !data.visible.length) return;
+  if (!data || !data.instants.length) return;
   const rect = $("#chart").getBoundingClientRect(),
     px = ((event.clientX - rect.left) / rect.width) * data.width;
-  if (px < data.left || px > data.right) {
-    $("#chart-tooltip").hidden = true;
-    return;
-  }
+  if (px < data.left - 6 || px > data.right + 6) return hideHover();
   const target =
     data.from +
     ((px - data.left) / (data.right - data.left)) * (data.to - data.from);
-  const nearest = (points) => {
-    let lo = 0,
-      hi = points.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (points[mid].t < target) lo = mid + 1;
-      else hi = mid;
-    }
-    const before = points[lo - 1],
-      after = points[lo];
-    return before && (!after || target - before.t < after.t - target)
-      ? before
-      : after;
-  };
-  const point = nearest(data.visible[0].points);
+  const point = nearest(data.instantPoints, target);
   if (!point) return;
-  const crosshair = $("#crosshair");
-  crosshair.setAttribute("x1", data.x(point.t));
-  crosshair.setAttribute("x2", data.x(point.t));
-  crosshair.setAttribute("visibility", "visible");
-  $("#chart-tooltip").innerHTML =
-    `<strong>${escape(new Date(point.t).toISOString())}</strong>${data.visible
-      .slice(0, 6)
-      .map((series) => {
-        const value = series.points.find((item) => item.t === point.t);
-        return `<div class="tooltip-row"><span>${escape(series.labels.region || labelOf(series).slice(0, 30))}</span><b>${value ? format(value.v, 3) : "No window"}</b></div>`;
-      })
-      .join("")}`;
-  $("#chart-tooltip").hidden = false;
-  const wrap = $("#chart-wrap").getBoundingClientRect();
-  $("#chart-tooltip").style.left =
-    `${Math.max(8, Math.min(event.clientX - wrap.left + 15, wrap.width - $("#chart-tooltip").offsetWidth - 8))}px`;
-  $("#chart-tooltip").style.top = "16px";
+  data.cursor = point.index;
+  showHover(point.t, event.clientX);
 });
-$("#chart").addEventListener("pointerleave", () => {
-  $("#chart-tooltip").hidden = true;
-  $("#crosshair")?.setAttribute("visibility", "hidden");
+$("#chart").addEventListener("pointerleave", hideHover);
+$("#chart").addEventListener("blur", hideHover);
+// The same readout from the keyboard: arrows step through the instants.
+$("#chart").addEventListener("keydown", (event) => {
+  const data = state.chart;
+  if (!data || !data.instants.length) return;
+  const last = data.instants.length - 1;
+  const moves = {
+    ArrowLeft: -1,
+    ArrowRight: 1,
+    PageUp: -10,
+    PageDown: 10,
+    Home: -Infinity,
+    End: Infinity,
+  };
+  if (event.key === "Escape") return hideHover();
+  if (!(event.key in moves)) return;
+  event.preventDefault();
+  const base = data.cursor < 0 ? last + 1 : data.cursor;
+  data.cursor = Math.max(0, Math.min(last, base + moves[event.key]));
+  showHover(data.instants[data.cursor]);
+});
+$("#chart").addEventListener("focus", () => {
+  const data = state.chart;
+  if (!data || !data.instants.length || data.cursor >= 0) return;
+  data.cursor = data.instants.length - 1;
+  showHover(data.instants[data.cursor]);
 });
 new ResizeObserver(() => {
   if (!$("#explorer-section").hidden) renderChart();
 }).observe($("#chart-wrap"));
 
+// --- Table ------------------------------------------------------------------
+
+// Reads every statistic of every window in the current result: one query
+// per aggregation, one after another so they never crowd out the chart's own,
+// over exactly the range the chart shows so that the columns line up.
+async function loadStatistics() {
+  const result = state.result,
+    client = state.client;
+  if (!result || !client) return;
+  statsController?.abort();
+  statsController = new AbortController();
+  const signal = statsController.signal,
+    version = ++statsVersion;
+  const columns = statisticsFor(result.kind);
+  const stats = (state.stats = {
+    columns,
+    rows: [],
+    loading: true,
+    done: 0,
+    error: "",
+    readAt: 0,
+    stale: false,
+  });
+  renderTable();
+  const settings = {
+    metric: result.metric,
+    range: "custom",
+    from: result.from,
+    to: result.to,
+    filters: structuredClone(state.settings.filters),
+  };
+  const parts = [];
+  try {
+    for (const aggregation of columns) {
+      // The chart's own aggregation is already here.
+      const part =
+        aggregation === result.aggregation
+          ? result
+          : normalizeResult(
+              await client.query({ ...settings, aggregation }, signal),
+            );
+      if (version !== statsVersion || client !== state.client) return;
+      parts.push({ aggregation, result: part });
+      stats.done = parts.length;
+      renderTable();
+    }
+    stats.rows = mergeStatistics(parts);
+    stats.readAt = Date.now();
+  } catch (error) {
+    if (
+      version !== statsVersion ||
+      client !== state.client ||
+      error.name === "AbortError"
+    )
+      return;
+    if (rejectKey(error)) return;
+    stats.error =
+      error.name === "TimeoutError"
+        ? "The query service did not answer in time."
+        : error.name === "TypeError"
+          ? "The query service could not be reached."
+          : error.message;
+  }
+  stats.loading = false;
+  renderTable();
+}
+function renderStatistics() {
+  const stats = state.stats,
+    filter = $("#series-search").value.toLowerCase();
+  const message = (title, text, action = "") =>
+    `<tr><td colspan="${(stats?.columns.length || 6) + 2}"><div class="empty-state"><strong>${escape(title)}</strong><p>${escape(text)}</p>${action}</div></td></tr>`;
+  const columns = stats?.columns || statisticsFor(state.result?.kind);
+  $("#data-head").innerHTML =
+    `<tr><th scope="col">${state.result?.step ? "Step" : "Window"} start (UTC)</th><th scope="col">Series labels</th>${columns.map((column) => `<th scope="col" class="num">${column}</th>`).join("")}</tr>`;
+  // A dozen columns of numbers are read down their columns, so this table
+  // scrolls sideways and is never redrawn as records.
+  $("#data-head").closest("table").className = "dense";
+  $("#previous").disabled = $("#next").disabled = true;
+  $("#export").disabled = !stats?.rows.length;
+  if (!state.result) {
+    $("#data-body").innerHTML = message(
+      "No matching data",
+      "Run a query to read its statistics.",
+    );
+    $("#table-summary").textContent = "";
+    return;
+  }
+  if (!stats || stats.loading) {
+    $("#data-body").innerHTML = message(
+      "Reading every statistic…",
+      `${stats?.done || 0} of ${columns.length} read. Each is one query, made in turn.`,
+    );
+    $("#table-summary").textContent = "";
+    return;
+  }
+  if (stats.error) {
+    $("#data-body").innerHTML = message(
+      "The statistics could not be read",
+      stats.error,
+      '<button class="button" data-reload-stats>Try again</button>',
+    );
+    $("#table-summary").textContent = "";
+    return;
+  }
+  const rows = stats.rows.filter((row) =>
+    `${row.kind} ${labelOf(row)}`.toLowerCase().includes(filter),
+  );
+  state.page = Math.max(
+    0,
+    Math.min(state.page, Math.ceil(rows.length / 25) - 1),
+  );
+  const page = rows.slice(state.page * 25, (state.page + 1) * 25);
+  // Ten columns of numbers leave no room for a tag per label: the labels
+  // are one line of text here, in full in the tooltip.
+  const labels = (row) =>
+    `<span class="label-line" title="${escape(labelOf(row))}">${escape(labelOf(row))}</span>`;
+  $("#data-body").innerHTML =
+    (stats.stale
+      ? `<tr><td colspan="${columns.length + 2}"><span class="stale-note">Newer windows have arrived since these were read. <button class="add-filter" data-reload-stats>Read them again</button></span></td></tr>`
+      : "") +
+    (page.length
+      ? page
+          .map(
+            (row) =>
+              `<tr><td class="mono nowrap">${utc(row.t)}</td><td>${labels(row)}</td>${columns
+                .map(
+                  (column) =>
+                    `<td class="num">${formatExact(row.values[column])}</td>`,
+                )
+                .join("")}</tr>`,
+          )
+          .join("")
+      : message("No matching data", "Adjust the query or the table filter."));
+  $("#table-summary").textContent =
+    `${rows.length ? state.page * 25 + 1 : 0}–${Math.min((state.page + 1) * 25, rows.length)} of ${format(rows.length, 0)} windows · read ${time(stats.readAt)} UTC${state.result.truncated ? " · partial API result" : ""}`;
+  $("#previous").disabled = state.page === 0;
+  $("#next").disabled = (state.page + 1) * 25 >= rows.length;
+}
+$("#data-body").addEventListener("click", (event) => {
+  if (event.target.closest("[data-reload-stats]")) loadStatistics();
+});
+
 function renderTable() {
+  $("#series-count").textContent = state.result?.series.length || 0;
+  if (state.table === "stats") return renderStatistics();
+  const table = $("#data-head").closest("table");
+  table.classList.remove("dense");
+  table.classList.add("data-table");
   const result = state.result,
     filter = $("#series-search").value.toLowerCase();
   const series = (result?.series || [])
@@ -823,32 +1479,32 @@ function renderTable() {
   );
   const page = rows.slice(state.page * 25, (state.page + 1) * 25);
   $("#series-count").textContent = result?.series.length || 0;
+  const start = `${result?.step ? "Step" : "Window"} start (UTC)`;
   $("#data-head").innerHTML =
     state.table === "series"
-      ? '<tr><th scope="col">Chart / labels</th><th scope="col">Kind</th><th scope="col">Latest value</th><th scope="col">Min</th><th scope="col">Max</th><th scope="col">Windows</th></tr>'
-      : '<tr><th scope="col">Window start (UTC)</th><th scope="col">Labels</th><th scope="col">Kind</th><th scope="col">Value</th></tr>';
+      ? '<tr><th scope="col">Charted · series labels</th><th scope="col">Kind</th><th scope="col" class="num">Latest value</th><th scope="col" class="num">Lowest</th><th scope="col" class="num">Highest</th><th scope="col" class="num">Points</th></tr>'
+      : `<tr><th scope="col">${start}</th><th scope="col">Series labels</th><th scope="col">Kind</th><th scope="col" class="num">Value</th></tr>`;
   const labels = (item) =>
     Object.entries(item.labels)
       .map(
         ([k, v]) =>
           `<span class="label-tag" title="${escape(`${k}=${v}`)}">${escape(k)}=${escape(v)}</span>`,
       )
-      .join("") || "No labels";
+      .join("") || '<span class="cell-sub">No labels</span>';
   $("#data-body").innerHTML = page.length
     ? page
         .map((item) =>
           state.table === "series"
-            ? `<tr><td><input class="table-checkbox" type="checkbox" data-series="${item.index}" aria-label="Chart ${escape(labelOf(item))} ${escape(item.kind)}"${state.visible.has(item.key) ? " checked" : ""}>${labels(item)}</td><td>${escape(item.kind)}</td><td class="mono">${format(item.points.at(-1)?.v, 3)}</td><td class="mono">${format(
+            ? `<tr><td class="wide"><input class="table-checkbox" type="checkbox" data-series="${item.index}" aria-label="Chart ${escape(labelOf(item))} ${escape(item.kind)}"${state.slots.has(item.key) ? " checked" : ""}><span class="series-key ${slotClass(item.key)}"></span>${labels(item)}</td><td data-label="Kind">${escape(item.kind)}</td><td class="num" data-label="Latest value">${formatExact(item.points.at(-1)?.v)}</td><td class="num" data-label="Lowest">${formatExact(
                 item.points.reduce((v, p) => Math.min(v, p.v), Infinity),
-                3,
-              )}</td><td class="mono">${format(
+              )}</td><td class="num" data-label="Highest">${formatExact(
                 item.points.reduce((v, p) => Math.max(v, p.v), -Infinity),
-                3,
-              )}</td><td class="mono">${item.points.length}</td></tr>`
-            : `<tr><td class="mono">${escape(new Date(item.point.t).toISOString())}</td><td>${labels(item.series)}</td><td>${escape(item.series.kind)}</td><td class="mono">${format(item.point.v, 6)}</td></tr>`,
+              )}</td><td class="num" data-label="Points">${formatCount(item.points.length)}</td></tr>`
+            : `<tr><td class="mono" data-label="${start}">${utc(item.point.t)}</td><td data-label="Series labels">${labels(item.series)}</td><td data-label="Kind">${escape(item.series.kind)}</td><td class="num" data-label="Value">${formatExact(item.point.v, 4)}</td></tr>`,
         )
         .join("")
-    : '<tr><td colspan="6">No matching data. Adjust the query or table filter.</td></tr>';
+    : '<tr><td colspan="6" class="empty-cell"><div class="empty-state"><strong>No matching data</strong><p>Adjust the query or the table filter.</p></div></td></tr>';
+  fitTable(table);
   $("#data-body")
     .querySelectorAll("[data-series]")
     .forEach((input) =>
@@ -874,29 +1530,37 @@ $("#next").addEventListener("click", () => {
   state.page++;
   renderTable();
 });
-["series", "points"].forEach((type) =>
+["series", "points", "stats"].forEach((type) =>
   $(`#show-${type}`).addEventListener("click", () => {
     state.table = type;
     state.page = 0;
-    $("#show-series").setAttribute("aria-pressed", String(type === "series"));
-    $("#show-points").setAttribute("aria-pressed", String(type === "points"));
-    renderTable();
+    for (const other of ["series", "points", "stats"])
+      $(`#show-${other}`).setAttribute("aria-pressed", String(type === other));
+    // Statistics are read when they are first asked for, not before.
+    if (type === "stats" && state.result && !state.stats) loadStatistics();
+    else renderTable();
   }),
 );
 $("#export").addEventListener("click", () => {
   if (!state.result) return;
-  const url = URL.createObjectURL(
-    new Blob([csv(state.result)], { type: "text/csv;charset=utf-8" }),
-  );
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `fluxgate-${state.mode}-${state.result.metric.replace(/[^\w.-]/g, "_")}${state.result.truncated ? "-partial" : ""}.csv`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const name = `fluxgate-${state.mode}-${state.result.metric.replace(/[^\w.-]/g, "_")}${state.result.truncated ? "-partial" : ""}`;
+  // The export is the table the reader is looking at.
+  if (state.table === "stats" && state.stats?.rows.length) {
+    download(
+      `${name}-statistics.csv`,
+      statisticsCSV(state.result.metric, state.stats.columns, state.stats.rows),
+    );
+    return toast(
+      `Exported every statistic for ${formatCount(state.stats.rows.length)} windows.`,
+    );
+  }
+  download(`${name}.csv`, csv(state.result));
   toast(
     "Exported all returned points. Chart selection does not limit the export.",
   );
 });
+
+// --- Label filters ----------------------------------------------------------
 
 $("#add-filter").addEventListener("click", async () => {
   if (!state.client || !state.settings.metric) return;
@@ -962,9 +1626,12 @@ $("#filter-chips").addEventListener("click", (event) => {
   runQuery();
 });
 
+// --- Live -------------------------------------------------------------------
+
 function liveStatus(message, active = false) {
   $("#stream-status").textContent = message;
-  $("#live-dot").style.background = active ? "var(--green)" : "var(--quiet)";
+  $("#live-dot").className = active ? "dot on" : "dot";
+  $("#nav-live-dot").hidden = !active;
   $("#live-toggle").setAttribute("aria-checked", String(state.live));
   $("#activity-status").textContent = `${state.settings.metric} · ${message}`;
   $("#activity-toggle").textContent = state.live ? "Pause live" : "Resume live";
@@ -990,7 +1657,7 @@ function scheduleReconcile() {
       refreshTimer = null;
       if (state.live) {
         if (document.body.classList.contains("loading")) scheduleReconcile();
-        else runQuery();
+        else runQuery({ background: true });
       }
     },
     Math.max(1000, 5000 - (Date.now() - lastRefresh)),
@@ -1021,8 +1688,10 @@ function addEvent(event) {
 }
 function startLive() {
   if (!state.client) return showConnection();
-  if (state.settings.range === "custom") {
-    toast("Live mode uses a rolling time range. Choose 15m, 1h, 6h, or 24h.");
+  if (!isLiveRange(state.settings.range)) {
+    toast(
+      "Live updates need a rolling time range of 24 hours or less. Choose 15m, 1h, 6h or 24h.",
+    );
     return;
   }
   if (document.hidden) return;
@@ -1222,15 +1891,17 @@ function renderActivity() {
     ? state.events
         .map(
           (event) =>
-            `<div class="activity-event"><span class="event-dot" aria-hidden="true"></span><div><h3>${escape(event.metric)} <span class="kind-badge">${escape(event.kind)}</span></h3><p>${escape(labelOf(event))}</p><p>Window ${escape(new Date(event.window_start).toISOString())} · replacement totals</p><div class="event-values"><span>count <b>${format(event.count, 0)}</b></span><span>sum <b>${format(event.sum, 2)}</b></span><span>min <b>${format(event.min, 2)}</b></span><span>max <b>${format(event.max, 2)}</b></span></div></div><time>${time(event.received)} UTC</time></div>`,
+            `<div class="activity-event"><span class="event-dot" aria-hidden="true"></span><div><h3>${escape(event.metric)} <span class="kind-badge">${escape(event.kind)}</span></h3><p>${escape(labelOf(event))}</p><p>Window starting ${utc(event.window_start)} UTC · new totals for the whole window</p><div class="event-values"><span>count <b>${format(event.count, 0)}</b></span><span>sum <b>${format(event.sum, 2)}</b></span><span>min <b>${format(event.min, 2)}</b></span><span>max <b>${format(event.max, 2)}</b></span></div></div><time>${time(event.received)} UTC</time></div>`,
         )
         .join("")
-    : '<div class="empty-state"><strong>Waiting for the next update</strong><p>Enable live updates to follow the selected metric. Reconnects start from now.</p></div>';
+    : `<div class="empty-state">${icon("live")}<strong>Waiting for the next update</strong><p>Turn live updates on to follow the selected metric. Only changes from now on appear here.</p></div>`;
 }
 $("#activity-clear").addEventListener("click", () => {
   state.events = [];
   renderActivity();
 });
+
+// --- Saved views and sharing ------------------------------------------------
 
 function persistViews() {
   try {
@@ -1262,14 +1933,15 @@ $("#save-form").addEventListener("submit", (event) => {
   toast("View saved on this browser.");
 });
 function renderSaved() {
+  const rangeLabel = (id) => rangeById(id)?.label || "custom range";
   $("#saved-views").innerHTML = state.saved.length
     ? state.saved
-        .map(
-          (view, index) =>
-            `<article class="saved-card"><span class="kind-badge">${view.mode === "demo" ? "DEMO VIEW" : "API VIEW"}</span><h3>${escape(view.name)}</h3><p class="mono">${escape(view.settings.metric)}</p><p>${escape(view.settings.aggregation)} · ${escape(view.settings.range)} · ${Object.keys(view.settings.filters || {}).length} filters</p><div><button class="button" data-open-view="${index}">Open view →</button><button class="button quiet" data-delete-view="${index}" aria-label="Delete ${escape(view.name)}">Delete</button></div></article>`,
-        )
+        .map((view, index) => {
+          const filters = Object.keys(view.settings.filters || {}).length;
+          return `<article class="saved-card"><span class="kind-badge">${view.mode === "demo" ? "Demo view" : "API view"}</span><h3>${escape(view.name)}</h3><p class="mono">${escape(view.settings.metric)}</p><p>${escape(view.settings.aggregation)} · ${escape(rangeLabel(view.settings.range))} · ${filters} ${filters === 1 ? "filter" : "filters"}</p><div><button class="button" data-open-view="${index}">Open view</button><button class="button quiet" data-delete-view="${index}" aria-label="Delete ${escape(view.name)}">Delete</button></div></article>`;
+        })
         .join("")
-    : '<div class="empty-state"><strong>A good query is worth keeping.</strong><p>Save a view from the metric explorer to find it here.</p></div>';
+    : `<div class="empty-state">${icon("saved")}<strong>Nothing saved yet</strong><p>Use “Save view” in the explorer to keep a metric, aggregation, range and filters here.</p></div>`;
   $("#saved-views")
     .querySelectorAll("[data-open-view]")
     .forEach((button) =>
@@ -1331,18 +2003,26 @@ $("#share").addEventListener("click", async () => {
     toast("Clipboard unavailable. Save the view on this browser instead.");
   }
 });
-function applySharedView() {
-  if (!location.hash || location.hash.length > 10000) return;
+// The address can carry a view to open, a query to run, or both.
+function applyAddress() {
+  if (!location.hash || location.hash.length > 10000) return "overview";
+  let params;
   try {
-    const params = new URLSearchParams(location.hash.slice(1)),
-      settings = {
-        metric: params.get("metric"),
-        aggregation: params.get("agg"),
-        range: params.get("range"),
-        from: params.get("from"),
-        to: params.get("to"),
-        filters: JSON.parse(params.get("filters") || "{}"),
-      };
+    params = new URLSearchParams(location.hash.slice(1));
+  } catch {
+    return "overview";
+  }
+  const view = views[params.get("view")] ? params.get("view") : "";
+  if (!params.has("metric")) return view || "overview";
+  try {
+    const settings = {
+      metric: params.get("metric"),
+      aggregation: params.get("agg"),
+      range: params.get("range"),
+      from: params.get("from"),
+      to: params.get("to"),
+      filters: JSON.parse(params.get("filters") || "{}"),
+    };
     queryParams(settings);
     state.settings = settings;
     pendingSharedView = structuredClone(settings);
@@ -1350,7 +2030,11 @@ function applySharedView() {
   } catch {
     toast("The shared query link is invalid. Showing the default workspace.");
   }
+  return view || "overview";
 }
+
+// --- Find a metric ----------------------------------------------------------
+
 function renderCommand() {
   const query = $("#command-search").value.toLowerCase();
   const items = state.metrics
@@ -1362,7 +2046,8 @@ function renderCommand() {
         (item, i) =>
           `<button data-command="${i}">${escape(item.metric)}<span>${escape(item.kind)}</span></button>`,
       )
-      .join("") || '<div class="empty-state">No matching metrics.</div>';
+      .join("") ||
+    '<div class="empty-state"><strong>No matching metrics</strong></div>';
   $("#command-results")
     .querySelectorAll("button")
     .forEach((button) =>
@@ -1402,8 +2087,42 @@ document.addEventListener("keydown", (event) => {
     openCommand();
   }
 });
-applySharedView();
+
+// --- Dead letters -----------------------------------------------------------
+
+const deadLetters = createDeadLetters({
+  getClient: () => state.client,
+  onUnauthorized: rejectKey,
+  onSummary(update) {
+    state.deadLetters = update;
+    renderHealth();
+  },
+  // From a dead letter to the chart of what it carried, around the time its
+  // data belongs to.
+  explore(metric, at) {
+    if (!metric || !Number.isFinite(at)) return;
+    const known = state.metrics.find((item) => item.metric === metric);
+    state.settings = {
+      metric,
+      aggregation: defaultAggregation(known),
+      range: "custom",
+      from: new Date(at - 30 * 60000).toISOString(),
+      to: new Date(at + 30 * 60000).toISOString(),
+      filters: {},
+    };
+    if (![...$("#metric").options].some((option) => option.value === metric))
+      $("#metric").add(new Option(metric, metric));
+    stopLive();
+    syncControls();
+    setView("explore");
+    runQuery();
+  },
+});
+
+const initialView = applyAddress();
 updateConnection();
 renderSaved();
 renderActivity();
-loadCatalog();
+renderHealth();
+setView(initialView);
+loadCatalog({ start: true });

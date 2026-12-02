@@ -21,10 +21,13 @@ gates. See [production deployment](#production-deployment) before serving live t
 
 ## Documentation
 
-**[Open the metrics dashboard](https://fluxgate-docs.vercel.app/dashboard/)** to
-explore the synthetic demo or connect your query API. For the local stack, use
-`http://localhost:8082/dashboard/`. Read the [dashboard guide](docs/dashboard.md)
-for filters, live updates, saved views, exports, and secure connection setup.
+**[Open the console](https://fluxgate-docs.vercel.app/dashboard/)** to explore
+the synthetic demo or connect your query API. It lists every metric a tenant
+holds, charts one over fifteen minutes or a year with every statistic behind the
+line, follows live updates, and shows the batches that were accepted and never
+stored: which, why, and whether their data arrived after all. For the local
+stack, use `http://localhost:8082/dashboard/`. Read the
+[console guide](docs/dashboard.md) for each view and secure connection setup.
 
 Read the **[hosted documentation](https://fluxgate-docs.vercel.app)** for searchable
 guides and the **[API reference](https://fluxgate-docs.vercel.app/api-reference/)**

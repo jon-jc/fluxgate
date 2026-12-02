@@ -8,7 +8,11 @@ import (
 )
 
 func TestEmbeddedDashboardAssetsAndPolicy(t *testing.T) {
-	for _, path := range []string{"/dashboard/", "/dashboard/app.js", "/dashboard/core.js", "/dashboard/demo.js", "/dashboard/dashboard.css", "/dashboard/favicon.svg"} {
+	for _, path := range []string{
+		"/dashboard/", "/dashboard/app.js", "/dashboard/core.js", "/dashboard/demo.js",
+		"/dashboard/ui.js", "/dashboard/deadletters.js", "/dashboard/theme.js",
+		"/dashboard/dashboard.css", "/dashboard/favicon.svg",
+	} {
 		w := httptest.NewRecorder()
 		Handler().ServeHTTP(w, httptest.NewRequest("GET", path, http.NoBody))
 		if w.Code != http.StatusOK || w.Body.Len() == 0 {
