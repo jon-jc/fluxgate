@@ -489,6 +489,161 @@ test("All data lists every metric and can be searched, sorted, exported and open
   await expect(page.locator("#chart-title")).toHaveText("http.errors");
 });
 
+test("the catalog can be put in order when it is drawn as records", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/dashboard/#view=data");
+  const table = page.locator("#data-table"),
+    names = page.locator("#data-rows .metric-name"),
+    order = page.getByLabel("Sort by");
+  await expect(names).toHaveCount(8);
+  // As records the table has no headings on screen, and with them would go
+  // the only way to sort it. A control beside the records stands in.
+  await expect(table).toHaveClass(/stacked/);
+  await expect(table.locator("thead")).toBeHidden();
+  await expect(order).toBeVisible();
+  await expect(order).toHaveValue("metric:1");
+  await expect(names.first()).toHaveText("cache.hit_ratio");
+
+  await order.selectOption({ label: "Name, Z to A" });
+  await expect(names.first()).toHaveText("worker.processing_ms");
+  await expect(names.last()).toHaveText("cache.hit_ratio");
+  await order.selectOption({ label: "History kept, longest first" });
+  await expect(page.locator("#data-rows tr").first()).toContainText("364 d");
+  await expect(page.locator("#data-rows tr").last()).toContainText("7 d");
+  await order.selectOption({ label: "History kept, shortest first" });
+  await expect(page.locator("#data-rows tr").first()).toContainText("7 d");
+  // The order survives a filter, and the export follows it.
+  await page.locator("#data-search").fill("http");
+  await expect(names).toHaveText([
+    "http.errors",
+    "http.request.duration_ms",
+    "http.requests",
+  ]);
+  await page.locator("#data-search").fill("");
+  await expect(names).toHaveCount(8);
+
+  // With room for the table, its headings say the same order and the
+  // control, which would repeat them, is gone.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settled(page);
+  await expect(table).not.toHaveClass(/stacked/);
+  await expect(order).toBeHidden();
+  await expect(
+    page.locator("#data-table th", { hasText: "History kept" }),
+  ).toHaveAttribute("aria-sort", "ascending");
+  // What is broken across two lines: a name, a date, or the line beneath a
+  // date. (A date cell holds two lines by design; each is looked at alone.)
+  const broken = () =>
+    page
+      .locator(
+        [
+          "#data-rows .metric-name",
+          '#data-rows td[data-label="First window"]',
+          '#data-rows td[data-label="First window"] .cell-sub',
+          '#data-rows td[data-label="Latest window"]',
+          '#data-rows td[data-label="Latest window"] .cell-sub',
+        ].join(", "),
+      )
+      .evaluateAll((nodes) =>
+        nodes
+          .filter((node) => {
+            const range = document.createRange();
+            if (node.matches("td")) range.selectNode(node.firstChild);
+            else range.selectNodeContents(node);
+            // Boxes that overlap vertically are on one line, whatever
+            // their heights; a box that starts below the last one ends is
+            // on the next.
+            const boxes = [...range.getClientRects()]
+              .filter((box) => box.width > 0)
+              .sort((a, b) => a.top - b.top);
+            let lines = 0,
+              bottom = -Infinity;
+            for (const box of boxes) {
+              if (box.top >= bottom - 2) lines++;
+              bottom = Math.max(bottom, box.bottom);
+            }
+            return lines > 1;
+          })
+          .map((node) => node.textContent),
+      );
+  expect(await broken()).toEqual([]);
+  // A heading sets the order, and the control agrees when it comes back.
+  await page.locator("#data-table [data-sort=metric]").click();
+  await expect(names.first()).toHaveText("cache.hit_ratio");
+  // At no width is the catalog a table with a name or a date broken in two:
+  // where there is not room for them on one line, it is records instead.
+  let tables = 0;
+  for (let width = 1100; width >= 720; width -= 20) {
+    await page.setViewportSize({ width, height: 900 });
+    await settled(page);
+    expect(await layoutProblems(page), `${width}px`).toEqual([]);
+    if (await table.evaluate((node) => node.classList.contains("stacked")))
+      continue;
+    tables++;
+    expect(await broken(), `as a table at ${width}px`).toEqual([]);
+  }
+  expect(tables).toBeGreaterThan(0);
+  await expect(table).toHaveClass(/stacked/);
+  await expect(order).toBeVisible();
+  await expect(order).toHaveValue("metric:1");
+});
+
+test("the table of every statistic keeps its first column in view when scrolled", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/dashboard/#view=explore");
+  await page.locator("#show-stats").click();
+  await expect(page.locator("#data-head th")).toHaveCount(11);
+  const panel = page.locator("#data-head").locator("xpath=ancestor::div[1]"),
+    first = page.locator("#data-body tr").first().locator("td").first(),
+    last = page.locator("#data-head th").last();
+  // A dozen columns do not fit a phone; this table scrolls, by design.
+  expect(
+    await panel.evaluate((node) => node.scrollWidth > node.clientWidth),
+  ).toBe(true);
+  const before = { window: await first.boundingBox(), p99: await last.boundingBox() };
+  await panel.evaluate((node) => node.scrollTo({ left: 240 }));
+  await expect
+    .poll(async () => (await last.boundingBox()).x)
+    .toBeLessThan(before.p99.x - 200);
+  // The column that says what a row is has not moved, and what scrolls
+  // beneath it does not show through.
+  expect((await first.boundingBox()).x).toBeCloseTo(before.window.x, 0);
+  expect(
+    await first.evaluate((cell) => {
+      const style = getComputedStyle(cell);
+      return [style.position, style.backgroundColor !== "rgba(0, 0, 0, 0)"];
+    }),
+  ).toEqual(["sticky", true]);
+  // A row is a window and a series. Three series share each window, so the
+  // window alone would leave three rows that look the same.
+  await expect(first).toHaveText(
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} region=[\w-]+ · service=checkout$/,
+  );
+  const identities = await page
+    .locator("#data-body tr td:first-child")
+    .evaluateAll((cells) => cells.map((cell) => cell.textContent));
+  expect(new Set(identities).size).toBe(identities.length);
+  // On a phone the series is under the window, no wider than it, with the
+  // whole of it in a tooltip; the room goes to the numbers.
+  const series = first.locator(".label-line");
+  await expect(series).toHaveAttribute("title", /^region=[\w-]+ · service=checkout$/);
+  const boxes = { cell: await first.boundingBox(), series: await series.boundingBox(), time: await first.locator(".mono").boundingBox() };
+  expect(boxes.series.y).toBeGreaterThan(boxes.time.y);
+  expect(boxes.series.width).toBeLessThanOrEqual(boxes.time.width + 1);
+  expect(boxes.cell.width).toBeLessThan(200);
+
+  // With room, they are side by side on one line.
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await settled(page);
+  const wide = { series: await series.boundingBox(), time: await first.locator(".mono").boundingBox() };
+  expect(wide.series.x).toBeGreaterThan(wide.time.x + wide.time.width);
+  expect(Math.abs(wide.series.y - wide.time.y)).toBeLessThan(6);
+});
+
 test("a long range asks the API to merge windows, and live stays with stored ones", async ({
   page,
 }) => {
@@ -805,7 +960,7 @@ for (const font of ["the system font", "a wide font"])
       await page.locator("#show-points").click();
       await fits("the data points");
       await page.locator("#show-stats").click();
-      await expect(page.locator("#data-head th")).toHaveCount(12);
+      await expect(page.locator("#data-head th")).toHaveCount(11);
       // A dozen columns are compared down their length: this one table
       // keeps its headings and scrolls, at every width.
       await expect(page.locator("#data-head")).toBeVisible();
@@ -1377,9 +1532,9 @@ test("every statistic of every window can be read side by side and exported", as
   await page.locator("#show-stats").click();
   await expect(page.locator("#show-stats")).toHaveAttribute("aria-pressed", "true");
   // A histogram has percentiles as well as the six scalar statistics.
+  // What a row is, a window and a series, is the first column.
   await expect(page.locator("#data-head th")).toHaveText([
-    "Window start (UTC)",
-    "Series labels",
+    "Window start (UTC) Series labels",
     "count",
     "sum",
     "avg",
@@ -1413,7 +1568,7 @@ test("every statistic of every window can be read side by side and exported", as
   // A gauge has no histogram to estimate percentiles from.
   await page.locator("#series-search").fill("");
   await page.locator("#metric").selectOption("queue.depth");
-  await expect(page.locator("#data-head th")).toHaveCount(8);
+  await expect(page.locator("#data-head th")).toHaveCount(7);
   await expect(page.locator("#data-head")).not.toContainText("p95");
   await expect(body).toHaveCount(25);
 });
@@ -1463,7 +1618,7 @@ test("statistics are read once for the range on screen, in turn, and a failure c
     expect(Date.parse(query.to) - Date.parse(query.from)).toBe(3600000);
     expect(query.from).toMatch(/^\d{4}-/);
   }
-  await expect(page.locator("#data-head th")).toHaveCount(8);
+  await expect(page.locator("#data-head th")).toHaveCount(7);
 
   // Looking at the series and coming back does not read everything again.
   await page.locator("#show-series").click();

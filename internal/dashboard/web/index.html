@@ -508,6 +508,25 @@
                 Histogram
               </button>
             </div>
+            <!-- Shown when the table is drawn as records: its headings, and
+                 the sorting they do, are not on screen then. -->
+            <label class="sort-by" for="data-sort"
+              ><span>Sort by</span
+              ><select id="data-sort">
+                <option value="metric:1">Name, A to Z</option>
+                <option value="metric:-1">Name, Z to A</option>
+                <option value="newest:-1">Latest window, newest first</option>
+                <option value="newest:1">Latest window, oldest first</option>
+                <option value="oldest:1">First window, oldest first</option>
+                <option value="oldest:-1">First window, newest first</option>
+                <option value="series:-1">Series, most first</option>
+                <option value="series:1">Series, fewest first</option>
+                <option value="span:-1">History kept, longest first</option>
+                <option value="span:1">History kept, shortest first</option>
+                <option value="kind:1">Kind, A to Z</option>
+                <option value="kind:-1">Kind, Z to A</option>
+              </select></label
+            >
             <button class="button quiet toolbar-end" id="data-export">
               <svg class="icon" aria-hidden="true" focusable="false">
                 <use href="#i-download"></use></svg

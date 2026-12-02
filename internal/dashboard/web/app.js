@@ -966,6 +966,10 @@ function renderData() {
     ),
   );
   $("#data-export").disabled = !rows.length;
+  // The same order, in the control that stands in for the headings when the
+  // table is drawn as records.
+  $("#data-sort").value =
+    `${state.catalog.sort}:${state.catalog.direction}`;
   const now = Date.now();
   $("#data-rows").innerHTML = rows.length
     ? rows
@@ -973,7 +977,7 @@ function renderData() {
           const first = Date.parse(metric.oldest_window),
             last = Date.parse(metric.newest_window);
           const known = Number.isFinite(first) && Number.isFinite(last);
-          return `<tr class="row-link" data-metric-index="${index}"><td class="wide" data-label="Metric"><span class="metric-name">${escape(metric.metric)}</span></td><td data-label="Kind"><span class="kind-badge">${escape(metric.kind)}</span></td><td data-label="Series" class="num">${Number.isFinite(metric.series_count) ? formatCount(metric.series_count) : "—"}</td><td data-label="First window">${Number.isFinite(first) ? `${utc(first, { seconds: false })}<span class="cell-sub">${escape(relativeTime(first, now))}</span>` : "—"}</td><td data-label="Latest window">${Number.isFinite(last) ? `<span class="fresh${now - last < 300000 ? " now" : ""}">${timeAgo(last)}</span><span class="cell-sub">${utc(last, { seconds: false })} UTC</span>` : "—"}</td><td data-label="History kept" class="num">${known ? (last > first ? formatDuration(last - first) : "One window") : "—"}</td><td class="open-cell"><button type="button" class="row-open" aria-label="${escape(`Chart ${metric.metric} (${metric.kind})`)}">${icon("chevron")}</button></td></tr>`;
+          return `<tr class="row-link" data-metric-index="${index}"><td class="wide" data-label="Metric"><span class="metric-name">${escape(metric.metric)}</span></td><td data-label="Kind"><span class="kind-badge">${escape(metric.kind)}</span></td><td data-label="Series" class="num">${Number.isFinite(metric.series_count) ? formatCount(metric.series_count) : "—"}</td><td data-label="First window" class="nowrap">${Number.isFinite(first) ? `${utc(first, { seconds: false })}<span class="cell-sub">${escape(relativeTime(first, now))}</span>` : "—"}</td><td data-label="Latest window" class="nowrap">${Number.isFinite(last) ? `<span class="fresh${now - last < 300000 ? " now" : ""}">${timeAgo(last)}</span><span class="cell-sub">${utc(last, { seconds: false })} UTC</span>` : "—"}</td><td data-label="History kept" class="num">${known ? (last > first ? formatDuration(last - first) : "One window") : "—"}</td><td class="open-cell"><button type="button" class="row-open" aria-label="${escape(`Chart ${metric.metric} (${metric.kind})`)}">${icon("chevron")}</button></td></tr>`;
         })
         .join("")
     : `<tr><td colspan="7" class="empty-cell"><div class="empty-state">${icon("data")}<strong>${all.length ? "No metric matches" : "No metrics yet"}</strong><p>${all.length ? "Clear the filter to see every metric in this workspace." : state.client ? "Send points to the ingest API, wait for the aggregator to commit a window, then refresh." : "Connect a query API to list its metrics."}</p></div></td></tr>`;
@@ -1005,6 +1009,12 @@ $$("#data-table [data-sort]").forEach((button) =>
     renderData();
   }),
 );
+$("#data-sort").addEventListener("change", (event) => {
+  const [key, direction] = event.target.value.split(":");
+  state.catalog.sort = key;
+  state.catalog.direction = Number(direction) === -1 ? -1 : 1;
+  renderData();
+});
 function openMetricRow(row) {
   const metric = state.metrics[Number(row.dataset.metricIndex)];
   if (metric) selectMetric(metric);
@@ -1445,10 +1455,12 @@ function renderStatistics() {
   const stats = state.stats,
     filter = $("#series-search").value.toLowerCase();
   const message = (title, text, action = "") =>
-    `<tr><td colspan="${(stats?.columns.length || 6) + 2}"><div class="empty-state"><strong>${escape(title)}</strong><p>${escape(text)}</p>${action}</div></td></tr>`;
+    `<tr><td colspan="${(stats?.columns.length || 6) + 1}"><div class="empty-state"><strong>${escape(title)}</strong><p>${escape(text)}</p>${action}</div></td></tr>`;
   const columns = stats?.columns || statisticsFor(state.result?.kind);
+  // What a row is, a window and a series, shares the first column, which
+  // stays in view while the numbers scroll beneath it.
   $("#data-head").innerHTML =
-    `<tr><th scope="col">${state.result?.step ? "Step" : "Window"} start (UTC)</th><th scope="col">Series labels</th>${columns.map((column) => `<th scope="col" class="num">${column}</th>`).join("")}</tr>`;
+    `<tr><th scope="col"><span class="row-id"><span>${state.result?.step ? "Step" : "Window"} start (UTC)</span> <span>Series labels</span></span></th>${columns.map((column) => `<th scope="col" class="num">${column}</th>`).join("")}</tr>`;
   // A dozen columns of numbers are read down their columns, so this table
   // scrolls sideways and is never redrawn as records.
   $("#data-head").closest("table").className = "dense";
@@ -1493,13 +1505,13 @@ function renderStatistics() {
     `<span class="label-line" title="${escape(labelOf(row))}">${escape(labelOf(row))}</span>`;
   $("#data-body").innerHTML =
     (stats.stale
-      ? `<tr><td colspan="${columns.length + 2}"><span class="stale-note">Newer windows have arrived since these were read. <button class="add-filter" data-reload-stats>Read them again</button></span></td></tr>`
+      ? `<tr><td colspan="${columns.length + 1}"><span class="stale-note">Newer windows have arrived since these were read. <button class="add-filter" data-reload-stats>Read them again</button></span></td></tr>`
       : "") +
     (page.length
       ? page
           .map(
             (row) =>
-              `<tr><td class="mono nowrap">${utc(row.t)}</td><td>${labels(row)}</td>${columns
+              `<tr><td class="nowrap"><span class="row-id"><span class="mono">${utc(row.t)}</span> ${labels(row)}</span></td>${columns
                 .map(
                   (column) =>
                     `<td class="num">${formatExact(row.values[column])}</td>`,
