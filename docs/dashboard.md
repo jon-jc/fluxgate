@@ -223,8 +223,9 @@ long metric name is cut short in its column, and shown whole in its tooltip and
 in the detail, instead of widening the table. On a card too narrow for both its
 name and its kind, the kind gives way and the name stays whole. Only the table
 of every statistic, a dozen columns meant to be compared down their length,
-scrolls sideways, and its first column, which says which window a row is, stays
-in view while it does.
+scrolls sideways, and its first column stays in view while it does. That column
+says what a row is, a window and a series: side by side where there is room,
+the series under the window on a phone.
 
 Chart colours are a fixed, ordered palette of eight, checked for separation
 under protanopia and deuteranopia as well as normal vision, on both the light
@@ -278,7 +279,7 @@ and WCAG 2.1 AA audits of every view and dialog. Real GCP deployment and
 workload qualification remain separate release gates.
 
 Layout is checked rather than looked at. Every view and the detail sheet are
-measured at six widths from a 360-pixel phone to a 1600-pixel desktop, in the
+measured at seven widths from a 360-pixel phone to a 1600-pixel desktop, in the
 font the tests happen to run in and again in one a fifth wider: the page must
 not scroll sideways, no table may be wider than its panel, and nothing may be
 cut off by, or drawn outside, the box that holds it. The navigation is checked
