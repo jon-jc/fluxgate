@@ -6,6 +6,7 @@ import {
   deadLetterDetail,
   deadLetterPage,
   expect,
+  key,
   layoutProblems,
   result,
   settled,
@@ -968,6 +969,207 @@ test("a long metric name is cut short in its column instead of widening the tabl
     long,
   );
   expect(await layoutProblems(page)).toEqual([]);
+});
+
+test("a metric that stopped reporting is shown as it last was, and the chart says where its data is", async ({
+  page,
+}) => {
+  // Both metrics last reported three hours ago. A rolling hour holds nothing;
+  // a range that reaches back three hours holds an hour of points.
+  const newest = Date.now() - 180 * 60000;
+  const stale = {
+    metrics: [
+      {
+        metric: "requests.total",
+        kind: "counter",
+        series_count: 2,
+        oldest_window: new Date(newest - 86400000).toISOString(),
+        newest_window: new Date(newest).toISOString(),
+      },
+      {
+        metric: "queue.depth",
+        kind: "gauge",
+        series_count: 2,
+        oldest_window: new Date(newest - 86400000).toISOString(),
+        newest_window: new Date(newest).toISOString(),
+      },
+    ],
+  };
+  const queries = [];
+  const span = (url) => {
+    const from = url.searchParams.get("from"),
+      to = url.searchParams.get("to");
+    const rolling = /^-(\d+)(m|h)$/.exec(from);
+    const end = to ? Date.parse(to) : Date.now();
+    const start = rolling
+      ? end - Number(rolling[1]) * (rolling[2] === "h" ? 3600000 : 60000)
+      : Date.parse(from);
+    return [start, end];
+  };
+  await apiFixture(page, async (route, url) => {
+    if (url.pathname === "/v1/metrics") {
+      await route.fulfill({ json: stale });
+      return true;
+    }
+    if (url.pathname !== "/v1/query") return false;
+    queries.push(Object.fromEntries(url.searchParams));
+    const [start, end] = span(url);
+    const metric = url.searchParams.get("metric"),
+      kind = metric === "requests.total" ? "counter" : "gauge";
+    const inside = [];
+    for (let t = newest - 59 * 60000; t <= newest; t += 60000)
+      if (t >= start && t < end) inside.push(t);
+    await route.fulfill({
+      json: {
+        metric,
+        aggregation: url.searchParams.get("agg"),
+        from: new Date(start).toISOString(),
+        to: new Date(end).toISOString(),
+        truncated: false,
+        // Like the service, a result with no series names no kind.
+        kind: inside.length ? kind : "",
+        series: inside.length
+          ? ["west", "east"]
+              .filter(
+                (region) =>
+                  !url.searchParams.has("label.region") ||
+                  url.searchParams.get("label.region") === region,
+              )
+              .map((region, index) => ({
+                kind,
+                labels: { region },
+                // A value that depends on the instant alone: 159 at the
+                // newest window, whichever range it is read through.
+                points: inside.map((t) => ({
+                  t: new Date(t).toISOString(),
+                  v: 159 - (newest - t) / 60000 + index * 50,
+                })),
+              }))
+          : [],
+      },
+    });
+    return true;
+  });
+  await page.goto("/dashboard/");
+  await connect(page);
+
+  // The overview does not go blank: each card reads the hour its metric was
+  // last heard from, and says how long ago that was.
+  const cards = page.locator(".stat-card");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first().locator(".stat-number")).toHaveText("159");
+  await expect(cards.first()).toContainText("sum · latest window, 3 h ago");
+  await expect(cards.first().locator("polyline")).toHaveCount(1);
+  await expect(cards.nth(1)).toContainText("last · latest window, 3 h ago");
+  const card = queries.find((query) => query.to);
+  expect(Date.parse(card.to)).toBeGreaterThan(newest);
+  expect(Date.parse(card.to)).toBeLessThanOrEqual(newest + 5 * 60000);
+  expect(Date.parse(card.to) - Date.parse(card.from)).toBe(3600000);
+  await expect(page.locator("#health-grid")).toContainText("3 h ago");
+
+  // The explorer's hour is empty. It says where the data is, keeps the kind
+  // the catalog knows, and offers the shortest range that reaches the data.
+  await page.locator("[data-view=explore]").click();
+  const empty = page.locator("#chart-empty");
+  await expect(empty).toContainText("No observations in this range");
+  await expect(empty).toContainText("The latest data for this metric is from");
+  await expect(empty).toContainText("UTC, 3 h ago.");
+  await expect(page.locator("#metric-kind")).toHaveText("counter");
+  await expect(page.locator("#series-summary")).toHaveText(
+    "0 charted / 0 returned",
+  );
+  const reach = empty.getByRole("button", { name: "Show the last 6 hours" });
+  await reach.click();
+  await expect(page.locator("[data-range='6h']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(queries.at(-1)).toMatchObject({ from: "-6h" });
+  // Series that arrive after an empty result are charted, not just returned.
+  await expect(page.locator("#series-summary")).toHaveText(
+    "2 charted / 2 returned",
+  );
+  await expect(page.locator(".series-path")).toHaveCount(2);
+  await expect(empty).toBeHidden();
+  await expect(page.locator("#query-duration")).toContainText("120 points in");
+
+  // A filter that excludes everything is named as the cause, and one click
+  // removes it.
+  await page.locator("#add-filter").click();
+  await page.locator("#filter-key").fill("region");
+  await page.locator("#filter-value").fill("north");
+  await page.getByRole("button", { name: "Apply filter" }).click();
+  await expect(empty).toContainText("No series match these label filters");
+  await empty.getByRole("button", { name: "Remove the filters" }).click();
+  await expect(page.locator(".series-path")).toHaveCount(2);
+  await expect(page.locator("#filter-chips .filter-chip")).toHaveCount(0);
+
+  // Series the reader hid stay hidden through a refresh: only an empty
+  // result resets the choice.
+  const charted = page.locator("#data-body input[data-series]");
+  await charted.nth(0).uncheck();
+  await charted.nth(1).uncheck();
+  await expect(page.locator("#series-summary")).toHaveText(
+    "0 charted / 2 returned",
+  );
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect(page.locator("#query-duration")).toContainText("120 points in");
+  await expect(page.locator("#series-summary")).toHaveText(
+    "0 charted / 2 returned",
+  );
+  await expect(empty).toContainText("No series selected");
+});
+
+test("an empty chart claims nothing about a metric the catalog does not list", async ({
+  page,
+}) => {
+  // A shared link can name a metric that has since expired, or that this
+  // tenant never had. Nothing is known about where its data might be.
+  await apiFixture(page, async (route, url) => {
+    if (
+      url.pathname !== "/v1/query" ||
+      url.searchParams.get("metric") !== "gone.metric"
+    )
+      return false;
+    await route.fulfill({
+      json: {
+        metric: "gone.metric",
+        kind: "",
+        aggregation: "sum",
+        from: new Date(Date.now() - 3600000).toISOString(),
+        to: new Date().toISOString(),
+        truncated: false,
+        series: [],
+      },
+    });
+    return true;
+  });
+  const shared = new URLSearchParams({
+    metric: "gone.metric",
+    agg: "sum",
+    range: "1h",
+    filters: JSON.stringify({ region: "east" }),
+  });
+  await page.goto(`/dashboard/#${shared}`);
+  await page.locator("#connect").click();
+  await page
+    .getByLabel("Query API URL", { exact: true })
+    .fill(new URL(page.url()).origin);
+  await page.getByLabel("Tenant API key", { exact: true }).fill(key);
+  await page.locator("#connection-submit").click();
+  await expect(page.locator("#workspace-name")).toHaveText(
+    "Connected workspace",
+  );
+  await page.locator("[data-view=explore]").click();
+  await expect(page.locator("#chart-title")).toHaveText("gone.metric");
+  const empty = page.locator("#chart-empty");
+  await expect(empty).toContainText("No observations in this range");
+  await expect(empty).toContainText(
+    "Try a wider time range, remove label filters, or an aggregation",
+  );
+  await expect(empty).not.toContainText("latest data");
+  await expect(empty).not.toContainText("Invalid");
+  await expect(empty.getByRole("button")).toHaveCount(0);
 });
 
 test("the overview leads with the metrics reporting now, not the first by name", async ({

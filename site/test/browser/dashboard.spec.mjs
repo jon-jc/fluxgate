@@ -61,7 +61,11 @@ test("demo exploration, exact filters, exports, saved views, and share links wor
   await page.locator("#add-filter").click();
   await page.locator("#filter-key").fill("service");
   await page.getByRole("button", { name: "Apply filter" }).click();
-  await expect(page.locator("#chart-empty")).toContainText("No observations");
+  // The demo's metrics have data in every range, so a filter that matches
+  // nothing is named as the reason the chart is empty.
+  await expect(page.locator("#chart-empty")).toContainText(
+    "No series match these label filters",
+  );
   await expect(page.locator("#filter-chips")).toContainText("service =");
   expect(errors).toEqual([]);
 });

@@ -85,6 +85,31 @@ export const isLiveRange = (id) => {
 // The API's widest range: 366 days.
 const MAX_RANGE_MS = 8784 * 3600000;
 
+// The hour a metric was last heard from, as query settings: the rolling hour
+// while it is still reporting, otherwise the hour that ends just after its
+// newest window. A metric that went quiet is then shown as it last was, with
+// how long ago that was, instead of as nothing at all.
+export function latestHour(newestWindow, now = Date.now()) {
+  const newest = Date.parse(newestWindow);
+  if (!Number.isFinite(newest) || now - newest < 50 * 60000)
+    return { range: "1h" };
+  // Past the newest window by more than any window is wide. That is still in
+  // the past: a metric this close to now is read by the rolling hour above.
+  const to = newest + 5 * 60000;
+  return {
+    range: "custom",
+    from: new Date(to - 3600000).toISOString(),
+    to: new Date(to).toISOString(),
+  };
+}
+
+// The shortest rolling range that reaches back to an instant, with a little
+// to spare; undefined when even the longest does not.
+export function rangeReaching(at, now = Date.now()) {
+  if (!Number.isFinite(at)) return undefined;
+  return ranges.find((range) => now - at + 2 * 60000 < range.ms)?.id;
+}
+
 export const keyOf = (series) =>
   JSON.stringify([
     series.kind,

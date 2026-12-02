@@ -1332,9 +1332,16 @@ button.health-tile:hover {
   font-size: 17px;
   font-weight: 600;
 }
+.chart-empty .button {
+  margin-top: 10px;
+}
 .chart-empty p {
-  max-width: 52ch;
+  max-width: 60ch;
   color: var(--text-2);
+}
+/* "1 h 25 min ago" is one phrase: it moves to the next line whole. */
+time[data-relative] {
+  white-space: nowrap;
 }
 .chart-tooltip {
   position: absolute;
