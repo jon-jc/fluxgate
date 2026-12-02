@@ -1,6 +1,13 @@
-import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { apiFixture, connect, key, result, violations } from "./fixtures.mjs";
+import {
+  apiFixture,
+  connect,
+  expect,
+  key,
+  result,
+  test,
+  violations,
+} from "./fixtures.mjs";
 
 test("demo exploration, exact filters, exports, saved views, and share links work", async ({
   page,

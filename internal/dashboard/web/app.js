@@ -34,6 +34,7 @@ import {
   $$,
   download,
   escape,
+  fitTable,
   icon,
   notice,
   openDialog,
@@ -958,13 +959,14 @@ function renderData() {
           const first = Date.parse(metric.oldest_window),
             last = Date.parse(metric.newest_window);
           const known = Number.isFinite(first) && Number.isFinite(last);
-          return `<tr class="row-link" tabindex="0" data-metric-index="${index}" aria-label="${escape(`${metric.metric}, ${metric.kind}. Chart it.`)}"><td class="wide" data-label="Metric"><span class="metric-name">${escape(metric.metric)}</span></td><td data-label="Kind"><span class="kind-badge">${escape(metric.kind)}</span></td><td data-label="Series" class="num">${Number.isFinite(metric.series_count) ? formatCount(metric.series_count) : "—"}</td><td data-label="First window">${Number.isFinite(first) ? `${utc(first, { seconds: false })}<span class="cell-sub">${escape(relativeTime(first, now))}</span>` : "—"}</td><td data-label="Latest window">${Number.isFinite(last) ? `<span class="fresh${now - last < 300000 ? " now" : ""}">${timeAgo(last)}</span><span class="cell-sub">${utc(last, { seconds: false })} UTC</span>` : "—"}</td><td data-label="History kept" class="num">${known ? (last > first ? formatDuration(last - first) : "One window") : "—"}</td><td class="open-cell">${icon("chevron")}</td></tr>`;
+          return `<tr class="row-link" data-metric-index="${index}"><td class="wide" data-label="Metric"><span class="metric-name">${escape(metric.metric)}</span></td><td data-label="Kind"><span class="kind-badge">${escape(metric.kind)}</span></td><td data-label="Series" class="num">${Number.isFinite(metric.series_count) ? formatCount(metric.series_count) : "—"}</td><td data-label="First window">${Number.isFinite(first) ? `${utc(first, { seconds: false })}<span class="cell-sub">${escape(relativeTime(first, now))}</span>` : "—"}</td><td data-label="Latest window">${Number.isFinite(last) ? `<span class="fresh${now - last < 300000 ? " now" : ""}">${timeAgo(last)}</span><span class="cell-sub">${utc(last, { seconds: false })} UTC</span>` : "—"}</td><td data-label="History kept" class="num">${known ? (last > first ? formatDuration(last - first) : "One window") : "—"}</td><td class="open-cell"><button type="button" class="row-open" aria-label="${escape(`Chart ${metric.metric} (${metric.kind})`)}">${icon("chevron")}</button></td></tr>`;
         })
         .join("")
     : `<tr><td colspan="7" class="empty-cell"><div class="empty-state">${icon("data")}<strong>${all.length ? "No metric matches" : "No metrics yet"}</strong><p>${all.length ? "Clear the filter to see every metric in this workspace." : state.client ? "Send points to the ingest API, wait for the aggregator to commit a window, then refresh." : "Connect a query API to list its metrics."}</p></div></td></tr>`;
   $("#data-note").textContent = all.length
     ? `${rows.length === all.length ? "" : `Showing ${formatCount(rows.length)} of ${formatCount(all.length)}. `}A metric recorded as more than one kind has a row for each. Times are in UTC; “first window” is the oldest still kept, not when the metric first existed.${all.length >= 1000 ? " The list stops at 1,000 entries." : ""}`
     : "";
+  fitTable($("#data-table"));
 }
 $("#data-search").addEventListener("input", (event) => {
   state.catalog.search = event.target.value;
@@ -996,13 +998,6 @@ function openMetricRow(row) {
 $("#data-rows").addEventListener("click", (event) => {
   const row = event.target.closest("[data-metric-index]");
   if (row) openMetricRow(row);
-});
-$("#data-rows").addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" && event.key !== " ") return;
-  const row = event.target.closest("[data-metric-index]");
-  if (!row) return;
-  event.preventDefault();
-  openMetricRow(row);
 });
 $("#data-export").addEventListener("click", () => {
   const rows = catalogRows().map(({ metric }) => metric);
@@ -1311,7 +1306,6 @@ $("#chart").addEventListener("focus", () => {
   data.cursor = data.instants.length - 1;
   showHover(data.instants[data.cursor]);
 });
-$("#chart").setAttribute("tabindex", "0");
 new ResizeObserver(() => {
   if (!$("#explorer-section").hidden) renderChart();
 }).observe($("#chart-wrap"));
@@ -1390,7 +1384,9 @@ function renderStatistics() {
   const columns = stats?.columns || statisticsFor(state.result?.kind);
   $("#data-head").innerHTML =
     `<tr><th scope="col">${state.result?.step ? "Step" : "Window"} start (UTC)</th><th scope="col">Series labels</th>${columns.map((column) => `<th scope="col" class="num">${column}</th>`).join("")}</tr>`;
-  $("#data-head").closest("table").classList.add("dense");
+  // A dozen columns of numbers are read down their columns, so this table
+  // scrolls sideways and is never redrawn as records.
+  $("#data-head").closest("table").className = "dense";
   $("#previous").disabled = $("#next").disabled = true;
   $("#export").disabled = !stats?.rows.length;
   if (!state.result) {
@@ -1459,7 +1455,9 @@ $("#data-body").addEventListener("click", (event) => {
 function renderTable() {
   $("#series-count").textContent = state.result?.series.length || 0;
   if (state.table === "stats") return renderStatistics();
-  $("#data-head").closest("table").classList.remove("dense");
+  const table = $("#data-head").closest("table");
+  table.classList.remove("dense");
+  table.classList.add("data-table");
   const result = state.result,
     filter = $("#series-search").value.toLowerCase();
   const series = (result?.series || [])
@@ -1481,10 +1479,11 @@ function renderTable() {
   );
   const page = rows.slice(state.page * 25, (state.page + 1) * 25);
   $("#series-count").textContent = result?.series.length || 0;
+  const start = `${result?.step ? "Step" : "Window"} start (UTC)`;
   $("#data-head").innerHTML =
     state.table === "series"
       ? '<tr><th scope="col">Charted · series labels</th><th scope="col">Kind</th><th scope="col" class="num">Latest value</th><th scope="col" class="num">Lowest</th><th scope="col" class="num">Highest</th><th scope="col" class="num">Points</th></tr>'
-      : `<tr><th scope="col">${result?.step ? "Step" : "Window"} start (UTC)</th><th scope="col">Series labels</th><th scope="col">Kind</th><th scope="col" class="num">Value</th></tr>`;
+      : `<tr><th scope="col">${start}</th><th scope="col">Series labels</th><th scope="col">Kind</th><th scope="col" class="num">Value</th></tr>`;
   const labels = (item) =>
     Object.entries(item.labels)
       .map(
@@ -1496,15 +1495,16 @@ function renderTable() {
     ? page
         .map((item) =>
           state.table === "series"
-            ? `<tr><td><input class="table-checkbox" type="checkbox" data-series="${item.index}" aria-label="Chart ${escape(labelOf(item))} ${escape(item.kind)}"${state.slots.has(item.key) ? " checked" : ""}><span class="series-key ${slotClass(item.key)}"></span>${labels(item)}</td><td>${escape(item.kind)}</td><td class="num">${formatExact(item.points.at(-1)?.v)}</td><td class="num">${formatExact(
+            ? `<tr><td class="wide"><input class="table-checkbox" type="checkbox" data-series="${item.index}" aria-label="Chart ${escape(labelOf(item))} ${escape(item.kind)}"${state.slots.has(item.key) ? " checked" : ""}><span class="series-key ${slotClass(item.key)}"></span>${labels(item)}</td><td data-label="Kind">${escape(item.kind)}</td><td class="num" data-label="Latest value">${formatExact(item.points.at(-1)?.v)}</td><td class="num" data-label="Lowest">${formatExact(
                 item.points.reduce((v, p) => Math.min(v, p.v), Infinity),
-              )}</td><td class="num">${formatExact(
+              )}</td><td class="num" data-label="Highest">${formatExact(
                 item.points.reduce((v, p) => Math.max(v, p.v), -Infinity),
-              )}</td><td class="num">${formatCount(item.points.length)}</td></tr>`
-            : `<tr><td class="mono">${utc(item.point.t)}</td><td>${labels(item.series)}</td><td>${escape(item.series.kind)}</td><td class="num">${formatExact(item.point.v, 4)}</td></tr>`,
+              )}</td><td class="num" data-label="Points">${formatCount(item.points.length)}</td></tr>`
+            : `<tr><td class="mono" data-label="${start}">${utc(item.point.t)}</td><td data-label="Series labels">${labels(item.series)}</td><td data-label="Kind">${escape(item.series.kind)}</td><td class="num" data-label="Value">${formatExact(item.point.v, 4)}</td></tr>`,
         )
         .join("")
-    : '<tr><td colspan="6"><div class="empty-state"><strong>No matching data</strong><p>Adjust the query or the table filter.</p></div></td></tr>';
+    : '<tr><td colspan="6" class="empty-cell"><div class="empty-state"><strong>No matching data</strong><p>Adjust the query or the table filter.</p></div></td></tr>';
+  fitTable(table);
   $("#data-body")
     .querySelectorAll("[data-series]")
     .forEach((input) =>

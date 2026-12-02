@@ -912,6 +912,9 @@ button.health-tile:hover {
 }
 .stat-card {
   display: grid;
+  /* May be narrower than its longest line, which is then cut short with an
+     ellipsis instead of drawn past the card's edge. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 16px 18px 14px;
   text-align: left;
@@ -1033,9 +1036,11 @@ button.health-tile:hover {
 }
 .segmented {
   display: inline-flex;
+  /* Options that do not fit go to a second line; none is hidden behind a
+     sideways scroll. */
+  flex-wrap: wrap;
   max-width: 100%;
   padding: 3px;
-  overflow-x: auto;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-s);
@@ -1446,8 +1451,15 @@ button.health-tile:hover {
 .data-section .segmented {
   flex: none;
 }
-.table-scroll {
+.table-scroll,
+.sheet-table {
+  /* Positioned, so anything placed absolutely inside (a visually hidden
+     heading, for one) scrolls with the table instead of widening the page.
+     A container, so a stacked table can lay its records out by the room the
+     panel has rather than by the width of the window. */
+  position: relative;
   overflow-x: auto;
+  container: table / inline-size;
 }
 table {
   width: 100%;
@@ -1456,7 +1468,7 @@ table {
 }
 th,
 td {
-  padding: 12px 16px;
+  padding: 12px 14px;
   text-align: left;
   vertical-align: middle;
   border-bottom: 1px solid var(--border);
@@ -1467,6 +1479,15 @@ th {
   font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
+}
+/* Tighter between columns than at the panel's edges. */
+th:first-child,
+td:first-child {
+  padding-left: 16px;
+}
+th:last-child,
+td:last-child {
+  padding-right: 16px;
 }
 thead th:first-child {
   border-top-left-radius: var(--radius-l);
@@ -1600,18 +1621,177 @@ table.dense {
   cursor: pointer;
 }
 .data-table tbody tr.row-link:hover td,
-.data-table tbody tr.row-link:focus-visible td {
+.data-table tbody tr.row-link:focus-within td {
   background: var(--surface-2);
 }
-.data-table tbody tr.row-link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
 .data-table td.open-cell {
-  width: 44px;
-  padding-left: 0;
-  color: var(--text-3);
+  width: 52px;
+  padding: 0 8px 0 0;
   text-align: right;
+}
+/* What the keyboard reaches. The row around it answers a click anywhere. */
+.row-open {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--text-3);
+  border-radius: var(--radius-s);
+}
+.row-open:hover,
+.row-open:focus-visible {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+/* The dead-letter table's column of metric names takes a share of the table
+   and at least the room one name needs. What is in it never widens the table:
+   a longer name is cut short there and shown whole in its tooltip. */
+#deadletter-table th.carried {
+  width: 34%;
+}
+#deadletter-table th.carried span {
+  display: inline-block;
+  min-width: 12.5rem;
+}
+.fill {
+  width: 0;
+  min-width: 100%;
+}
+.data-table.stacked .fill {
+  width: auto;
+  min-width: 0;
+}
+
+/* --- Tables that do not fit --------------------------------------------------
+   ui.js marks a .data-table "stacked" when it is wider than its panel, at
+   whatever window width, font or zoom that happens. Each row is then drawn as
+   a record: every cell names itself, and nothing needs a sideways scroll. */
+
+.data-table.stacked,
+.data-table.stacked tbody {
+  display: block;
+}
+.data-table.stacked thead {
+  display: none;
+}
+.data-table.stacked tr {
+  position: relative;
+  display: block;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+/* The control that opens a record sits in its top corner, beside its first
+   line, which keeps clear of it. */
+.data-table.stacked tr.row-link > td:first-child {
+  padding-right: 40px;
+}
+.data-table.stacked tbody tr:last-child {
+  border-bottom: 0;
+}
+.data-table.stacked tbody tr.row-link:hover,
+.data-table.stacked tbody tr.row-link:focus-within {
+  background: var(--surface-2);
+}
+.data-table.stacked tbody tr.row-link td {
+  background: none;
+}
+/* In a narrow panel a record is a list: the name of each value on the left. */
+.data-table.stacked td,
+.data-table.stacked td.num {
+  display: grid;
+  grid-template-columns: 6.25rem minmax(0, 1fr);
+  gap: 0 10px;
+  padding: 5px 0;
+  text-align: left;
+  border: 0;
+}
+.data-table.stacked td[data-label]::before {
+  content: attr(data-label);
+  grid-row: 1 / span 4;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 13.5px;
+}
+.data-table.stacked td[data-label] > * {
+  grid-column: 2;
+  justify-self: start;
+  max-width: 100%;
+}
+.data-table.stacked td[data-label] > .meter,
+.data-table.stacked td[data-label] > .chip-list,
+.data-table.stacked td[data-label] > .fill {
+  justify-self: stretch;
+}
+.data-table.stacked td[data-label] > .meter {
+  max-width: 14rem;
+}
+.data-table.stacked .label-tag {
+  max-width: 100%;
+}
+.data-table.stacked .metric-name {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.data-table.stacked td.nowrap,
+.data-table.stacked td.nowrap .cell-sub {
+  white-space: normal;
+}
+.data-table.stacked td.open-cell {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: block;
+  width: auto;
+  padding: 0;
+}
+/* The cell a record is known by leads it, across the full width, unnamed. */
+.data-table.stacked td.wide {
+  display: block;
+}
+.data-table.stacked td.wide::before {
+  display: none;
+}
+.data-table.stacked td.empty-cell {
+  display: block;
+}
+/* With more room a record is a grid: each value under its name, as many to a
+   line as fit. */
+@container table (min-width: 600px) {
+  .data-table.stacked tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+    gap: 14px 28px;
+    padding: 16px 20px;
+  }
+  .data-table.stacked tr.row-link {
+    padding-right: 64px;
+  }
+  .data-table.stacked tr.row-link > td:first-child {
+    padding-right: 0;
+  }
+  .data-table.stacked td,
+  .data-table.stacked td.num {
+    display: block;
+    min-width: 0;
+    padding: 0;
+  }
+  .data-table.stacked td[data-label]::before {
+    display: block;
+    margin-bottom: 3px;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .data-table.stacked td.wide,
+  .data-table.stacked td.empty-cell {
+    grid-column: 1 / -1;
+  }
+  .data-table.stacked td.open-cell {
+    top: 50%;
+    right: 14px;
+    transform: translateY(-50%);
+  }
 }
 .metric-name {
   font-family: var(--mono);
@@ -1767,7 +1947,8 @@ td.nowrap .cell-sub {
 .meter {
   display: grid;
   gap: 5px;
-  min-width: 132px;
+  min-width: 6.5rem;
+  max-width: 9rem;
 }
 .meter-track {
   display: flex;
@@ -1796,7 +1977,7 @@ td.nowrap .cell-sub {
 }
 .chip {
   display: inline-block;
-  max-width: 260px;
+  max-width: min(260px, 100%);
   padding: 1px 8px;
   overflow: hidden;
   color: var(--text);
@@ -2120,6 +2301,9 @@ dialog.sheet[open] {
 }
 .sheet-body {
   display: grid;
+  /* One column that may be narrower than what it holds: a wide table scrolls
+     inside its own box instead of pushing every section off the sheet. */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 24px;
   flex: 1;
@@ -2299,7 +2483,6 @@ dialog.sheet[open] {
 .sheet-table {
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  overflow-x: auto;
 }
 .sheet-table table {
   font-size: 14px;
@@ -2376,6 +2559,17 @@ dialog.sheet[open] {
 }
 
 /* --- Responsive ------------------------------------------------------------- */
+
+/* A laptop: less margin, more room for the tables and the chart. */
+@media (max-width: 1366px) {
+  .topbar {
+    padding: 0 24px;
+  }
+  .shell main {
+    padding-right: 24px;
+    padding-left: 24px;
+  }
+}
 
 @media (max-width: 1180px) {
   .health-grid,
@@ -2498,7 +2692,6 @@ dialog.sheet[open] {
   }
 }
 
-/* On a phone a wide table is a list of cards: each cell names itself. */
 @media (max-width: 720px) {
   .health-grid,
   .stat-grid {
@@ -2514,55 +2707,6 @@ dialog.sheet[open] {
   .toolbar-end {
     margin-left: 0;
   }
-  .data-table,
-  .data-table tbody,
-  .data-table tr,
-  .data-table td {
-    display: block;
-  }
-  .data-table thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-  }
-  .data-table tr {
-    position: relative;
-    padding: 14px 16px;
-    border-bottom: 1px solid var(--border);
-  }
-  .data-table tbody tr:last-child {
-    border-bottom: 0;
-  }
-  .data-table td,
-  .data-table td.num {
-    display: grid;
-    grid-template-columns: 112px minmax(0, 1fr);
-    gap: 0 10px;
-    padding: 5px 0;
-    text-align: left;
-    border: 0;
-  }
-  .data-table td[data-label]::before {
-    content: attr(data-label);
-    grid-row: 1 / span 4;
-    color: var(--text-3);
-    font-size: 13.5px;
-  }
-  .data-table td[data-label] > * {
-    grid-column: 2;
-    justify-self: start;
-    max-width: 100%;
-  }
-  .data-table td[data-label] > .meter,
-  .data-table td[data-label] > .chip-list {
-    justify-self: stretch;
-  }
-  td.nowrap,
-  td.nowrap .cell-sub {
-    white-space: normal;
-  }
   .data-section .section-actions {
     flex-wrap: wrap;
   }
@@ -2572,24 +2716,6 @@ dialog.sheet[open] {
   }
   .data-section .segmented {
     flex: 0 1 auto;
-  }
-  .data-table td.open-cell {
-    position: absolute;
-    top: 14px;
-    right: 12px;
-    display: block;
-    width: auto;
-    padding: 0;
-  }
-  .data-table td.wide {
-    grid-template-columns: 1fr;
-    padding-right: 32px;
-  }
-  .data-table td.wide::before {
-    display: none;
-  }
-  .data-table td.empty-cell {
-    display: block;
   }
   dialog {
     padding: 20px;

@@ -1,8 +1,48 @@
 // A deterministic query API for the dashboard's browser tests. Every request
 // it serves is checked for the credential in a header, never in the address,
 // and never beside a cookie.
-import { expect } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+
+// A system font a fifth wider than Segoe UI or San Francisco. Linux desktops,
+// and the runners these tests are checked on, draw the console in DejaVu Sans;
+// a layout that fits only the narrower fonts is broken there. Verdana and
+// Lucida Console have the same proportions and exist where DejaVu does not.
+const wideFont =
+  ':root{--font:Verdana,"DejaVu Sans",sans-serif !important;--mono:"Lucida Console","DejaVu Sans Mono",Menlo,"Courier New",monospace !important}';
+
+// Draws every page of a context in that font, from before its first paint.
+export async function useWideFont(context) {
+  await context.addInitScript((css) => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    const attach = () => !!document.documentElement?.appendChild(style);
+    if (!attach())
+      new MutationObserver((_, observer) => {
+        if (attach()) observer.disconnect();
+      }).observe(document, { childList: true });
+  }, wideFont);
+}
+
+// WIDE_FONT=1 runs every browser test that way, to see on any machine what a
+// wide system font does to them.
+export const test = base.extend({
+  browser: [
+    async ({ browser }, use) => {
+      if (process.env.WIDE_FONT) {
+        const newContext = browser.newContext.bind(browser);
+        browser.newContext = async (options) => {
+          const context = await newContext(options);
+          await useWideFont(context);
+          return context;
+        };
+      }
+      await use(browser);
+    },
+    { scope: "worker" },
+  ],
+});
+export { expect };
 
 export const key = "fxg_browser_fixture-secret";
 export const catalog = {
@@ -170,4 +210,95 @@ export async function violations(page) {
         .map((node) => node.target.join(" "))
         .join(" | ")}`,
   );
+}
+
+// One animation frame after the next: time for a resize to be measured and
+// the tables fitted again.
+export const settled = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+
+// What does not fit on the page as it stands (or in its open dialog): the
+// page or a box inside it scrolling sideways, a table that is neither fitted
+// nor stacked, content cut off by a box that hides its overflow, or content
+// drawn outside the bordered or filled box that holds it. Two boxes are meant
+// to scroll sideways and are not problems: the table of every statistic, and
+// the navigation strip on a narrow screen. Nor is text that ends in an
+// ellipsis on purpose.
+export function layoutProblems(page) {
+  return page.evaluate(() => {
+    const problems = new Set();
+    const name = (element) =>
+      `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${
+        typeof element.className === "string" && element.className
+          ? `.${element.className.trim().split(/\s+/).join(".")}`
+          : ""
+      }`;
+    const text = (element) =>
+      (element.textContent || "").trim().replace(/\s+/g, " ").slice(0, 32);
+    const page = document.documentElement;
+    if (page.scrollWidth > page.clientWidth + 1)
+      problems.add(
+        `the page is ${page.scrollWidth}px wide in a ${page.clientWidth}px window`,
+      );
+    const root = document.querySelector("dialog[open]") || document.body;
+    for (const table of root.querySelectorAll(".data-table")) {
+      const panel = table.parentElement;
+      if (panel.clientWidth && panel.scrollWidth > panel.clientWidth + 1)
+        problems.add(
+          `${name(table)} is ${panel.scrollWidth}px wide in a ${panel.clientWidth}px panel`,
+        );
+    }
+    for (const element of root.querySelectorAll("*")) {
+      if (element.closest("svg") && element.tagName.toLowerCase() !== "svg")
+        continue;
+      const box = element.getBoundingClientRect();
+      // Nothing drawn, or a visually hidden helper.
+      if (box.width <= 1 || box.height <= 1) continue;
+      const style = getComputedStyle(element);
+      if (style.visibility === "hidden" || style.position === "fixed") continue;
+      let holder = null;
+      for (
+        let up = element.parentElement;
+        up && up !== page;
+        up = up.parentElement
+      ) {
+        const outer = getComputedStyle(up),
+          bounds = up.getBoundingClientRect();
+        if (!bounds.width) continue;
+        if (outer.overflowX !== "visible") {
+          const inner = bounds.right - parseFloat(outer.borderRightWidth || 0);
+          const past = box.right > inner + 1.5 || box.left < bounds.left - 1.5;
+          const scrolls =
+            outer.overflowX === "auto" || outer.overflowX === "scroll";
+          if (past && scrolls) {
+            if (!up.matches(".table-scroll, .sheet-table, .rail nav"))
+              problems.add(`${name(up)} scrolls sideways`);
+          } else if (past && outer.textOverflow !== "ellipsis")
+            problems.add(
+              `${name(element)} "${text(element)}" is cut off by ${name(up)}`,
+            );
+          break;
+        }
+        if (holder) continue;
+        const filled =
+          outer.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+          outer.backgroundColor !== "transparent";
+        const bordered =
+          parseFloat(outer.borderRightWidth) > 0 &&
+          outer.borderRightStyle !== "none";
+        if (!filled && !bordered) continue;
+        holder = up;
+        if (box.right > bounds.right + 1.5 && style.position !== "absolute")
+          problems.add(
+            `${name(element)} "${text(element)}" is drawn outside ${name(up)}`,
+          );
+      }
+    }
+    return [...problems];
+  });
 }

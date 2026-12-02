@@ -23,6 +23,7 @@ import {
   copyButton,
   download,
   escape,
+  fitTable,
   icon,
   openDialog,
   timeAgo,
@@ -75,9 +76,11 @@ function carried(item) {
       ? `<span class="chip more">+${more}${item.metricsTruncated ? " or more" : ""}</span>`
       : "";
   const size = `${formatCount(item.points)} ${item.points === 1 ? "point" : "points"} · ${formatBytes(item.payloadBytes)}`;
+  // "fill" takes the width the table gives the column and never widens it: a
+  // long metric name is cut short here and shown whole in its tooltip.
   if (item.reason === "invalid_envelope")
-    return `<span>${escape(item.detail || "The payload could not be decoded.")}</span><span class="cell-sub">${item.points ? `${formatCount(item.points)} points declared · ` : ""}${formatBytes(item.payloadBytes)}</span>`;
-  return `<div class="chip-list">${chips}${extra}</div><span class="cell-sub">${size}</span>`;
+    return `<div class="fill"><span>${escape(item.detail || "The payload could not be decoded.")}</span><span class="cell-sub">${item.points ? `${formatCount(item.points)} points declared · ` : ""}${formatBytes(item.payloadBytes)}</span></div>`;
+  return `<div class="fill"><div class="chip-list">${chips}${extra}</div><span class="cell-sub">${size}</span></div>`;
 }
 
 export function createDeadLetters({
@@ -258,7 +261,7 @@ export function createDeadLetters({
     $("#deadletter-more").hidden = !view.nextCursor;
 
     const empty = (name, tone, title, text) =>
-      `<tr><td colspan="7" class="empty-cell"><div class="empty-state tone-${tone}">${icon(name)}<strong>${escape(title)}</strong><p>${escape(text)}</p></div></td></tr>`;
+      `<tr><td colspan="6" class="empty-cell"><div class="empty-state tone-${tone}">${icon(name)}<strong>${escape(title)}</strong><p>${escape(text)}</p></div></td></tr>`;
     if (!usable) {
       body.innerHTML =
         view.status === "loading" || view.status === "idle"
@@ -270,6 +273,7 @@ export function createDeadLetters({
               "Dead letters cannot be listed for this workspace right now.",
             );
       $("#deadletter-summary").textContent = "";
+      fitTable($("#deadletter-table"));
       return;
     }
     if (!rows.length) {
@@ -287,7 +291,11 @@ export function createDeadLetters({
           const batch = item.batchId
             ? `<span class="id" title="${escape(item.batchId)}">${escape(shortId(item.batchId))}${copyButton(item.batchId, "batch ID")}</span>`
             : '<span class="cell-sub">No batch ID</span>';
-          return `<tr class="row-link" tabindex="0" data-dead-letter="${item.id}" aria-label="${escape(`${status.label}, set aside ${relativeTime(item.deadLetteredAt)}. Open details.`)}"><td data-label="Status">${statusPill(status)}</td><td data-label="Set aside" class="nowrap">${timeAgo(item.deadLetteredAt)}<span class="cell-sub">${utc(item.deadLetteredAt, { seconds: false })} UTC</span></td><td data-label="Batch">${batch}</td><td data-label="Carried">${carried(item)}</td><td data-label="Stored">${storedMeter(item, status)}</td><td data-label="Attempts" class="num">${item.deliveryAttempts ? formatCount(item.deliveryAttempts) : "—"}</td><td class="open-cell">${icon("chevron")}</td></tr>`;
+          // The row answers a click anywhere; the button in its last cell
+          // is what the keyboard and a screen reader reach, and says what it
+          // opens.
+          const opens = `Open details: ${status.label}, ${item.batchId ? `batch ${shortId(item.batchId)}` : "no batch ID"}, set aside ${relativeTime(item.deadLetteredAt)}`;
+          return `<tr class="row-link" data-dead-letter="${item.id}"><td data-label="Status">${statusPill(status)}</td><td data-label="Set aside" class="nowrap">${timeAgo(item.deadLetteredAt)}<span class="cell-sub">${utc(item.deadLetteredAt, { seconds: false })} UTC</span></td><td data-label="Batch">${batch}</td><td data-label="Carried">${carried(item)}</td><td data-label="Stored">${storedMeter(item, status)}</td><td class="open-cell"><button type="button" class="row-open" aria-label="${escape(opens)}">${icon("chevron")}</button></td></tr>`;
         })
         .join("");
     }
@@ -299,6 +307,7 @@ export function createDeadLetters({
           : summary.open + summary.resolved;
     $("#deadletter-summary").innerHTML =
       `Showing ${formatCount(rows.length)} of ${formatCount(Math.max(total, view.items.length))}${view.search ? " · filtered" : ""} · updated ${timeAgo(view.loadedAt)}`;
+    fitTable($("#deadletter-table"));
   }
 
   function render() {
@@ -544,10 +553,10 @@ export function createDeadLetters({
 
     if (item.sample.length)
       sections.push(
-        `<section class="sheet-section"><h3>Sample of its points</h3><div class="sheet-table" tabindex="0" role="region" aria-label="Sampled points"><table><thead><tr><th scope="col">Time (UTC)</th><th scope="col">Metric</th><th scope="col" class="num">Value</th><th scope="col">Labels</th></tr></thead><tbody>${item.sample
+        `<section class="sheet-section"><h3>Sample of its points</h3><div class="sheet-table" tabindex="0" role="region" aria-label="Sampled points"><table class="data-table" id="deadletter-sample"><thead><tr><th scope="col">Time (UTC)</th><th scope="col">Metric</th><th scope="col" class="num">Value</th><th scope="col">Labels</th></tr></thead><tbody>${item.sample
           .map(
             (point) =>
-              `<tr><td class="mono">${point.timestamp === null ? "—" : utc(point.timestamp).slice(11)}</td><td><span class="metric-name">${escape(point.metric)}</span></td><td class="num">${formatExact(point.value, 4)}</td><td>${
+              `<tr><td class="mono" data-label="Time (UTC)">${point.timestamp === null ? "—" : utc(point.timestamp).slice(11)}</td><td data-label="Metric"><span class="metric-name">${escape(point.metric)}</span></td><td class="num" data-label="Value">${formatExact(point.value, 4)}</td><td data-label="Labels">${
                 Object.entries(point.labels)
                   .map(
                     ([key, value]) =>
@@ -572,6 +581,7 @@ export function createDeadLetters({
     const detail = $("#deadletter-detail");
     detail.innerHTML = sections.join("");
     detail.scrollTop = 0;
+    fitTable($("#deadletter-sample"));
     $("#deadletter-explore")?.addEventListener("click", () => {
       const missing =
         item.windowList.find((window) => !window.committed) ||
@@ -651,13 +661,6 @@ export function createDeadLetters({
     if (event.target.closest("[data-copy]")) return;
     const row = event.target.closest("[data-dead-letter]");
     if (row) openDetail(row.dataset.deadLetter);
-  });
-  rows.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    const row = event.target.closest("[data-dead-letter]");
-    if (!row || event.target !== row) return;
-    event.preventDefault();
-    openDetail(row.dataset.deadLetter);
   });
   $("#deadletter-dialog").addEventListener("close", () =>
     detailController?.abort(),

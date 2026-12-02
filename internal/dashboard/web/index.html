@@ -416,10 +416,19 @@
               <svg
                 id="chart"
                 viewBox="0 0 1000 320"
-                role="img"
+                role="application"
+                aria-roledescription="chart"
                 aria-label="Metric time series"
+                tabindex="0"
               ></svg>
-              <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+              <div
+                id="chart-tooltip"
+                class="chart-tooltip"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                hidden
+              ></div>
               <div id="chart-empty" class="chart-empty" hidden></div>
             </div>
             <div
@@ -622,9 +631,10 @@
                   <th scope="col">Status</th>
                   <th scope="col">Set aside</th>
                   <th scope="col">Batch</th>
-                  <th scope="col">What it carried</th>
+                  <th scope="col" class="carried">
+                    <span>What it carried</span>
+                  </th>
                   <th scope="col">Stored</th>
-                  <th scope="col" class="num">Attempts</th>
                   <th scope="col"><span class="sr-only">Open</span></th>
                 </tr>
               </thead>

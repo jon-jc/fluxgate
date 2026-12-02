@@ -1,4 +1,3 @@
-import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import {
   apiFixture,
@@ -6,11 +5,20 @@ import {
   deadLetter,
   deadLetterDetail,
   deadLetterPage,
+  expect,
+  layoutProblems,
   result,
+  settled,
+  test,
+  useWideFont,
   violations,
 } from "./fixtures.mjs";
 
 const rows = (page) => page.locator("#deadletter-rows tr[data-dead-letter]");
+// A row answers a click anywhere but on its copy button. Where the middle of
+// a row falls depends on the font the columns were sized in, so a test clicks
+// the first cell, which holds no button in any of them.
+const open = (row) => row.locator("td").first().click();
 const verdict = (page) => page.locator("#deadletter-verdict");
 
 // Answers the dead-letter routes from a function of the request, so one test
@@ -82,7 +90,7 @@ test("the demo raises the alarm on the overview and explains each dead letter", 
   await page.locator("#deadletter-search").fill("");
 
   // One dead letter in full.
-  await rows(page).first().click();
+  await open(rows(page).first());
   const sheet = page.locator("#deadletter-dialog");
   await expect(sheet).toBeVisible();
   await expect(page.locator("#deadletter-heading")).toHaveText(
@@ -110,10 +118,14 @@ test("the demo raises the alarm on the overview and explains each dead letter", 
   await page.keyboard.press("Escape");
   await expect(sheet).not.toBeVisible();
 
-  // A row is reachable and openable without a pointer.
+  // A row is reachable and openable without a pointer, through a control
+  // that says what it opens.
   await page.locator("[data-dl-state=open]").click();
   await expect(rows(page)).toHaveCount(3);
-  await rows(page).nth(2).focus();
+  const control = rows(page).nth(2).getByRole("button", {
+    name: /^Open details: Unreadable, batch c7a2e15d…4e21, set aside 3 h/,
+  });
+  await control.focus();
   await page.keyboard.press("Enter");
   await expect(sheet.locator(".callout")).toContainText(
     "This message could not be decoded",
@@ -129,7 +141,7 @@ test("the demo raises the alarm on the overview and explains each dead letter", 
 
   // A recovered batch says why nothing needs doing.
   await page.locator("[data-dl-state=resolved]").click();
-  await rows(page).nth(1).click();
+  await open(rows(page).nth(1));
   await expect(sheet.locator(".callout")).toContainText("Nothing is missing");
   await expect(sheet.locator(".callout")).toContainText(
     "An acknowledgement was lost, not data",
@@ -279,7 +291,7 @@ test("dead letters page, filter, open and export through the tenant's credential
   // The detail is fetched by ID with the same credential.
   await page.locator("[data-dl-state=open]").click();
   await expect(rows(page)).toHaveCount(3);
-  await rows(page).first().click();
+  await open(rows(page).first());
   const sheet = page.locator("#deadletter-dialog");
   await expect(sheet.locator(".callout")).toContainText(
     "Accepted, but not stored",
@@ -294,7 +306,7 @@ test("dead letters page, filter, open and export through the tenant's credential
   await page.keyboard.press("Escape");
 
   // One that expired between the list and the click says so.
-  await rows(page).nth(1).click();
+  await open(rows(page).nth(1));
   await expect(sheet).toContainText("This dead letter is no longer listed");
 });
 
@@ -388,7 +400,7 @@ test("hostile metric names, batch IDs and payloads are shown as text", async ({
   await page.locator("[data-view=deadletters]").click();
   await expect(rows(page)).toHaveCount(1);
   await expect(rows(page)).toContainText('"><img src=x onerror=');
-  await rows(page).click();
+  await open(rows(page));
   const sheet = page.locator("#deadletter-dialog");
   await expect(sheet.locator(".raw-preview")).toContainText("</pre><img src=x");
   await expect(sheet.locator(".facts")).toContainText('<img src=x onerror="');
@@ -466,12 +478,12 @@ test("All data lists every metric and can be searched, sorted, exported and open
   expect(exported).toHaveLength(9);
 
   // A row opens the metric in the explorer, by pointer or by keyboard.
-  await metricRows.filter({ hasText: "queue.depth" }).click();
+  await open(metricRows.filter({ hasText: "queue.depth" }));
   await expect(page.locator("#page-title")).toHaveText("Explore");
   await expect(page.locator("#chart-title")).toHaveText("queue.depth");
   await expect(page.locator("#aggregation")).toHaveValue("last");
   await page.locator("[data-view=data]").click();
-  await metricRows.filter({ hasText: "http.errors" }).focus();
+  await page.getByRole("button", { name: "Chart http.errors (counter)" }).focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#chart-title")).toHaveText("http.errors");
 });
@@ -551,6 +563,9 @@ test("the chart reads from the keyboard and a series keeps its colour through a 
   const tooltip = page.locator("#chart-tooltip");
   await page.locator("#chart").focus();
   await expect(tooltip).toBeVisible();
+  // The readout is announced as it changes, not only drawn.
+  await expect(tooltip).toHaveAttribute("aria-live", "polite");
+  await expect(page.getByRole("application", { name: /http\.request\.duration_ms, p95, 3 charted series/ })).toBeFocused();
   await expect(tooltip.locator(".tooltip-row")).toHaveCount(3);
   const latest = await tooltip.locator("strong").textContent();
   await page.keyboard.press("ArrowLeft");
@@ -561,6 +576,14 @@ test("the chart reads from the keyboard and a series keeps its colour through a 
     Date.parse(latest.replace(" UTC", "Z").replace(" ", "T")) - 120000,
   );
   await expect(tooltip.locator(".tooltip-row b").first()).toHaveText(/\d/);
+  await expect(page.locator("#hover-dots circle")).toHaveCount(3);
+  // The chart is drawn again when its width changes. That does not take the
+  // reading away from someone in the middle of it.
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await settled(page);
+  await expect(page.locator("#chart")).toBeFocused();
+  await expect(tooltip).toBeVisible();
+  expect(await tooltip.locator("strong").textContent()).toBe(earlier);
   await expect(page.locator("#hover-dots circle")).toHaveCount(3);
   await page.keyboard.press("Home");
   expect(await tooltip.locator("strong").textContent()).not.toBe(earlier);
@@ -640,7 +663,7 @@ test("an address can open a view, and an unknown one falls back", async ({
 
 test("from a dead letter to the chart of what it carried", async ({ page }) => {
   await page.goto("/dashboard/#view=deadletters");
-  await rows(page).first().click();
+  await open(rows(page).first());
   await page.locator("#deadletter-explore").click();
   await expect(page.locator("#deadletter-dialog")).not.toBeVisible();
   await expect(page.locator("#page-title")).toHaveText("Explore");
@@ -676,7 +699,7 @@ test("the new views are accessible in both themes, open and closed", async ({
     await page.locator("#deadletter-explainer summary").click();
     expect(await violations(page), `${scheme} all dead letters`).toEqual([]);
     for (const index of [0, 1, 2, 3]) {
-      await rows(page).nth(index).click();
+      await open(rows(page).nth(index));
       await expect(page.locator("#deadletter-dialog .callout")).toBeVisible();
       expect(await violations(page), `${scheme} detail ${index}`).toEqual([]);
       await page.keyboard.press("Escape");
@@ -690,36 +713,246 @@ test("the new views are accessible in both themes, open and closed", async ({
   }
 });
 
-test("the new views fit a phone", async ({ page }) => {
+test("copying an ID from a row copies all of it and leaves the row closed", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/dashboard/#view=deadletters");
+  await expect(rows(page)).toHaveCount(3);
+  const sheet = page.locator("#deadletter-dialog"),
+    copied = () => page.evaluate(() => navigator.clipboard.readText());
+  // The row shows a shortened ID; what is copied is the whole one.
+  await expect(rows(page).first()).toContainText("9f2c1a4b…8146");
+  await rows(page).first().getByRole("button", { name: "Copy batch ID" }).click();
+  await expect(page.locator("#toast")).toHaveText("Copied batch ID.");
+  expect(await copied()).toBe("9f2c1a4be6d84f0fa1c3e7b25d908146");
+  // A row opens from anywhere else on it, not from its copy button.
+  await expect(sheet).not.toBeVisible();
+
+  // In the detail every identifier has the same control, and using one
+  // leaves the detail open.
+  await open(rows(page).first());
+  await expect(sheet.locator(".callout")).toBeVisible();
+  await sheet.getByRole("button", { name: "Copy request ID" }).click();
+  await expect(page.locator("#toast")).toHaveText("Copied request ID.");
+  expect(await copied()).toBe("6b1f0d2c9a3e4f5d");
+  await sheet.getByRole("button", { name: "Copy dead-letter ID" }).click();
+  expect(await copied()).toMatch(/^[0-9a-f]{32}$/);
+  await expect(sheet).toBeVisible();
+});
+
+// Segoe UI, San Francisco and DejaVu Sans differ in width by a fifth, so a
+// layout checked in one of them says little about the others. Every view is
+// checked at every width in the font the tests run in and in a wide one.
+for (const font of ["the system font", "a wide font"])
+  test(`every view fits its window, from a phone to a desktop, in ${font}`, async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(120000);
+    if (font === "a wide font") await useWideFont(context);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto("/dashboard/");
+    await expect(page.locator(".stat-card")).toHaveCount(4);
+    const table = page.locator("#deadletter-table");
+
+    // 1200 is the narrowest window that still has four cards to a row.
+    for (const width of [360, 600, 820, 1024, 1200, 1280, 1600]) {
+      await page.setViewportSize({ width, height: 900 });
+      const fits = async (what) => {
+        await settled(page);
+        expect(
+          await layoutProblems(page),
+          `${what} at ${width}px in ${font}`,
+        ).toEqual([]);
+      };
+      await page.locator("[data-view=overview]").click();
+      await fits("the overview");
+      await page.locator("[data-view=data]").click();
+      await fits("all data");
+
+      await page.locator("[data-view=explore]").click();
+      await fits("the series table");
+      await page.locator("#show-points").click();
+      await fits("the data points");
+      await page.locator("#show-stats").click();
+      await expect(page.locator("#data-head th")).toHaveCount(12);
+      // A dozen columns are compared down their length: this one table
+      // keeps its headings and scrolls, at every width.
+      await expect(page.locator("#data-head")).toBeVisible();
+      await fits("every statistic");
+      await page.locator("#show-series").click();
+
+      await page.locator("[data-view=activity]").click();
+      await fits("live activity");
+
+      await page.locator("[data-view=deadletters]").click();
+      await page.locator("[data-dl-state='']").click();
+      await expect(rows(page)).toHaveCount(6);
+      await fits("the dead letters");
+      // What opens a row is on screen, never past the edge of the panel.
+      for (const control of await rows(page).locator(".row-open").all()) {
+        const box = await control.boundingBox();
+        expect(box.x, `open control at ${width}px`).toBeGreaterThanOrEqual(0);
+        expect(
+          box.x + box.width,
+          `open control at ${width}px`,
+        ).toBeLessThanOrEqual(width);
+      }
+      await open(rows(page).first());
+      await expect(page.locator("#deadletter-detail .callout")).toBeVisible();
+      await fits("a dead letter");
+      await page.keyboard.press("Escape");
+      await open(rows(page).nth(2));
+      await expect(
+        page.locator("#deadletter-detail .raw-preview"),
+      ).toBeVisible();
+      await fits("an unreadable dead letter");
+      await page.keyboard.press("Escape");
+
+      // A phone or a tablet reads records; a laptop reads the table, in
+      // either font.
+      if (width <= 820) await expect(table).toHaveClass(/stacked/);
+      if (width >= 1280) await expect(table).not.toHaveClass(/stacked/);
+    }
+    expect(errors).toEqual([]);
+  });
+
+test("a table too wide for its panel is drawn as records, and as a table again when there is room", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/dashboard/");
-  await expect(page.locator(".stat-card")).toHaveCount(4);
-  const fits = () =>
-    page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-  for (const view of ["data", "deadletters", "explore"]) {
-    await page.locator(`[data-view=${view}]`).click();
-    await expect(page.locator("#page-title")).toBeVisible();
-    expect(await fits(), view).toBe(true);
-  }
-  // On a phone each table row is a card whose cells name themselves.
-  await page.locator("[data-view=deadletters]").click();
+  await page.goto("/dashboard/#view=deadletters");
   await page.locator("[data-dl-state='']").click();
   await expect(rows(page)).toHaveCount(6);
-  expect(await fits(), "all dead letters").toBe(true);
-  const label = await rows(page)
-    .first()
-    .locator("td[data-label=Stored]")
-    .evaluate((cell) => getComputedStyle(cell, "::before").content);
-  expect(label).toBe('"Stored"');
-
-  await rows(page).first().click();
+  const table = page.locator("#deadletter-table"),
+    head = table.locator("thead");
+  await expect(table).toHaveClass(/stacked/);
+  await expect(head).toBeHidden();
+  // Each value of a record is named by its cell.
+  const cell = rows(page).first().locator("td[data-label=Stored]");
+  expect(
+    await cell.evaluate((node) => getComputedStyle(node, "::before").content),
+  ).toBe('"Stored"');
+  await expect(cell).toContainText("0 of 2 windows");
+  // A record opens from anywhere on it and from its own control.
+  await open(rows(page).first());
   const sheet = page.locator("#deadletter-dialog");
   await expect(sheet.locator(".callout")).toBeVisible();
+  expect((await sheet.boundingBox()).width).toBeLessThanOrEqual(390);
+  // The sampled points are records too, not a table scrolled sideways, and
+  // the sheet around them does not scroll sideways either.
+  const sample = sheet.locator("#deadletter-sample");
+  await expect(sample).toHaveClass(/stacked/);
   expect(
-    await sheet.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    await sheet
+      .locator("#deadletter-detail")
+      .evaluate((node) => node.scrollWidth <= node.clientWidth),
   ).toBe(true);
-  const box = await sheet.boundingBox();
-  expect(box.width).toBeLessThanOrEqual(390);
+  // A name is set in the reading font even where its value is fixed-width.
+  expect(
+    await sample
+      .locator("td.mono")
+      .first()
+      .evaluate((node) => [
+        getComputedStyle(node, "::before").content,
+        getComputedStyle(node, "::before").fontFamily ===
+          getComputedStyle(document.body).fontFamily,
+      ]),
+  ).toEqual(['"Time (UTC)"', true]);
+  await page.keyboard.press("Escape");
+  await rows(page).nth(1).locator(".row-open").click();
+  await expect(page.locator("#deadletter-heading")).toHaveText(
+    "Batch 41d07c9e…2f05",
+  );
+  await page.keyboard.press("Escape");
+
+  // Room returns: the same rows are a table with its headings again.
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await settled(page);
+  await expect(table).not.toHaveClass(/stacked/);
+  await expect(head).toBeVisible();
+  await expect(table.locator("thead th")).toHaveText([
+    "Status",
+    "Set aside",
+    "Batch",
+    "What it carried",
+    "Stored",
+    "Open",
+  ]);
+  await page.setViewportSize({ width: 700, height: 900 });
+  await settled(page);
+  await expect(table).toHaveClass(/stacked/);
+  expect(await layoutProblems(page)).toEqual([]);
+  // A record uses the room its panel has: several values to a line here,
+  // one to a line on a phone.
+  const tops = () =>
+    rows(page)
+      .first()
+      .evaluate((row) =>
+        ["Status", "Set aside"].map((label) =>
+          Math.round(
+            row
+              .querySelector(`td[data-label="${label}"]`)
+              .getBoundingClientRect().top,
+          ),
+        ),
+      );
+  let [status, setAside] = await tops();
+  expect(setAside).toBe(status);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settled(page);
+  [status, setAside] = await tops();
+  expect(setAside).toBeGreaterThan(status);
+
+  // Options that do not fit a narrow screen wrap; none is hidden.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.locator("[data-view=explore]").click();
+  const custom = page.locator("[data-range=custom]");
+  await custom.scrollIntoViewIfNeeded();
+  await expect(custom).toBeInViewport({ ratio: 1 });
+  expect(await layoutProblems(page)).toEqual([]);
+});
+
+test("a long metric name is cut short in its column instead of widening the table", async ({
+  page,
+}) => {
+  const long = `service.${"very_long_segment.".repeat(8)}latency_ms`;
+  const item = deadLetter(4, {
+    metrics: [{ metric: long, kind: "histogram", points: 30 }],
+  });
+  await apiFixture(
+    page,
+    deadLetterRoutes((url) =>
+      url.pathname === "/v1/dead-letters"
+        ? deadLetterPage([item], { open: 1, open_points: 30 })
+        : deadLetterDetail(item),
+    ),
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/dashboard/");
+  await connect(page);
+  await page.locator("[data-view=deadletters]").click();
+  await expect(rows(page)).toHaveCount(1);
+  const table = page.locator("#deadletter-table"),
+    chip = rows(page).locator(".chip").first();
+  await settled(page);
+  // The table keeps its form and its panel does not scroll.
+  await expect(table).not.toHaveClass(/stacked/);
+  expect(await layoutProblems(page)).toEqual([]);
+  // The name ends in an ellipsis, and is whole in its tooltip.
+  expect(
+    await chip.evaluate((node) => node.scrollWidth > node.clientWidth),
+  ).toBe(true);
+  await expect(chip).toHaveAttribute("title", `${long} · 30 points`);
+  // In the detail, where there is room to wrap, it is shown in full.
+  await open(rows(page));
+  await expect(page.locator("#deadletter-detail .bar-list")).toContainText(
+    long,
+  );
+  expect(await layoutProblems(page)).toEqual([]);
 });
 
 test("the overview leads with the metrics reporting now, not the first by name", async ({

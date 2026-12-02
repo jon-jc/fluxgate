@@ -85,13 +85,13 @@ verdict, and refuses to call an unread queue clear.
 | Recovered | Every window is stored: it was replayed, or it had been stored before the broker set it aside | Nothing |
 
 A row shows when the message was set aside, its batch ID, the metrics it
-carried, how many of its windows are stored, and how many deliveries the broker
-attempted. Selecting one opens its detail: the sequence of events with times, the
-identifiers to quote in a report (each with a copy button), every window it feeds
-and whether that window is stored, its metrics by number of points, a sample of
-its points, and for an unreadable message the start of the payload as text. From
-a readable one, *Chart this metric around that time* opens the explorer on the
-hour around its first missing window.
+carried, and how many of its windows are stored. Selecting one opens its detail:
+the sequence of events with times and the number of deliveries the broker
+attempted, the identifiers to quote in a report (each with a copy button), every
+window it feeds and whether that window is stored, its metrics by number of
+points, a sample of its points, and for an unreadable message the start of the
+payload as text. From a readable one, *Chart this metric around that time* opens
+the explorer on the hour around its first missing window.
 
 The view filters by state, searches loaded rows by batch, request, metric or
 reason, loads further pages on request, exports what is listed as CSV, and
@@ -184,10 +184,23 @@ overload.
 The interface is built to be read: a 15-pixel base size, text at 4.5:1 contrast
 or better in both themes, and state shown with an icon and a word, never colour
 alone. The theme follows the system setting until you choose one with the
-toggle. Every view is keyboard-operable, including table rows that open
-something and the chart's readout. On a phone, wide tables become cards whose
-cells name themselves. Times are relative ("14 min ago") with the exact UTC
-instant beside or behind them.
+toggle. Times are relative ("14 min ago") with the exact UTC instant beside or
+behind them.
+
+Every view is keyboard-operable. A table row that opens something answers a
+click anywhere on it and carries a button that says what it opens ("Open
+details: Missing, batch 9f2c1a4b…8146, set aside 14 min ago"). The chart takes
+focus, reads one instant per arrow key, and announces what it reads.
+
+Nothing depends on the width of the screen being the one it was designed at. A
+table that does not fit the room it has, on a phone, in a narrow window, at a
+high zoom or in a wide system font, is drawn as a list of records whose values
+name themselves, and as a table again when the room returns. The test is
+whether the table overflows, measured in the browser, not how wide the window
+is: the same table needs a fifth more room in DejaVu Sans than in Segoe UI. A
+long metric name is cut short in its column, and shown whole in its tooltip and
+in the detail, instead of widening the table. Only the table of every statistic,
+a dozen columns meant to be compared down their length, scrolls sideways.
 
 Chart colours are a fixed, ordered palette of eight, checked for separation
 under protanopia and deuteranopia as well as normal vision, on both the light
@@ -229,6 +242,7 @@ file the server does not embed.
 ```sh
 npm --prefix site test            # unit tests for core.js, then the docs build
 npm --prefix site run test:browser
+WIDE_FONT=1 npm --prefix site run test:browser   # every test, in a wide font
 ```
 
 Browser checks cover the demo and a deterministic authenticated API fixture:
@@ -236,8 +250,17 @@ filters, failed credentials, stale request cancellation, live updates and
 resume, saved views, exports, long ranges, the statistics table, every
 dead-letter state including an unread queue, a service without the route, a
 malformed answer, hostile content rendered as text, keyboard use, both themes,
-a phone-sized screen, and WCAG 2.1 AA audits of every view and dialog. Real GCP
-deployment and workload qualification remain separate release gates.
+and WCAG 2.1 AA audits of every view and dialog. Real GCP deployment and
+workload qualification remain separate release gates.
+
+Layout is checked rather than looked at. Every view and the detail sheet are
+measured at six widths from a 360-pixel phone to a 1600-pixel desktop, in the
+font the tests happen to run in and again in one a fifth wider: the page must
+not scroll sideways, no table may be wider than its panel, and nothing may be
+cut off by, or drawn outside, the box that holds it. The second font is there
+because system fonts differ. A layout verified on Windows or macOS alone can be
+broken on Linux, where the same words are wider; `WIDE_FONT=1` runs the whole
+suite that way on any machine.
 
 To see real dead letters locally, follow
 [Producing a dead letter locally](development.md#producing-a-dead-letter-locally).

@@ -67,6 +67,60 @@ export function tickRelativeTimes(root = document) {
   const now = Date.now();
   for (const element of $$("time[data-relative]", root))
     element.textContent = relativeTime(Number(element.dataset.relative), now);
+  refit();
+}
+
+// --- Tables that fit ---------------------------------------------------------
+//
+// A table wider than the panel around it is drawn as a list of records instead
+// (the "stacked" rules in dashboard.css): every cell names itself and nothing
+// needs a sideways scroll. The test is whether the table overflows, never how
+// wide the window is. The same table needs a fifth more room in one system
+// font than in another, and more again when the reader zooms in, so a width
+// chosen here would be wrong somewhere.
+const fitted = new Map();
+
+function fit(table) {
+  const panel = table.parentElement;
+  // A panel that is not displayed has no width to compare against.
+  if (!panel?.clientWidth) return;
+  // Measured as a table, whatever it is now: that is the form being tested.
+  table.classList.remove("stacked");
+  // Only a table whose cells name themselves can be read as records. One
+  // that is meant to scroll (every statistic, a dozen columns) is left alone.
+  if (!table.classList.contains("data-table")) return;
+  table.classList.toggle("stacked", panel.scrollWidth > panel.clientWidth + 1);
+}
+
+let fitFrame = 0;
+// Run before the next paint, not inside the observer: changing a table's
+// height while its panel is being observed would notify the observer again
+// in the same frame.
+function refit() {
+  cancelAnimationFrame(fitFrame);
+  fitFrame = requestAnimationFrame(() => {
+    for (const [table, panel] of fitted) {
+      if (table.isConnected) fit(table);
+      else {
+        fitted.delete(table);
+        resized?.unobserve(panel);
+      }
+    }
+  });
+}
+const resized =
+  typeof ResizeObserver === "function" ? new ResizeObserver(refit) : null;
+
+// Call after a table's rows are drawn. From then on it is fitted again
+// whenever its panel changes size.
+export function fitTable(table) {
+  const panel = table?.parentElement;
+  if (!panel) return;
+  if (!fitted.has(table)) {
+    fitted.set(table, panel);
+    resized?.observe(panel);
+  }
+  fit(table);
 }
 
 // A small button that copies an identifier. One delegated listener serves
