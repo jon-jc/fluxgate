@@ -1194,6 +1194,23 @@ button.health-tile:hover {
 .toolbar-end {
   margin-left: auto;
 }
+/* The order of a table drawn as records. A table has its headings for this,
+   so the control is shown only beside records. */
+.sort-by {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.sort-by select {
+  width: auto;
+  min-width: 0;
+}
+section:has(.data-table.stacked) .sort-by {
+  display: flex;
+}
 .search-input {
   flex: 1 1 240px;
   max-width: 380px;
@@ -1568,16 +1585,66 @@ table.dense th,
 table.dense td {
   padding: 9px 12px;
 }
+/* This table scrolls sideways. Its first column says what a row is, a
+   window and a series, and stays where it is, so a number scrolled into view
+   is still on a row with a name: the two side by side where the panel has
+   room, the series under the window where it does not. */
+.row-id {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+}
+.row-id > :first-child {
+  flex: none;
+  width: 10.75rem;
+}
+.row-id .label-line {
+  max-width: 16rem;
+}
+@container table (max-width: 760px) {
+  .row-id {
+    display: grid;
+    gap: 1px;
+  }
+  .row-id > :first-child {
+    width: auto;
+  }
+  /* No wider than the window above it. A line that hides its overflow asks
+     the grid for no room of its own, so the column is as wide as the window
+     and the rest goes to the numbers; the whole of a long set of labels is
+     in its tooltip. */
+  .row-id .label-line {
+    max-width: none;
+    color: var(--text-3);
+  }
+  th .row-id > :last-child {
+    color: var(--text-3);
+    font-weight: 500;
+  }
+}
+table.dense th:first-child,
+table.dense td:first-child:not([colspan]) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: 1px 0 0 var(--border);
+}
+table.dense th:first-child {
+  background: var(--surface-2);
+}
 table.dense {
   font-size: 14px;
 }
+/* A series' labels on one line. In the reading font, not the fixed-width
+   one: half as many again fit before the ellipsis. */
 .label-line {
   display: block;
   max-width: 230px;
   overflow: hidden;
   color: var(--text-2);
-  font-family: var(--mono);
-  font-size: 13px;
+  font-family: var(--font);
+  font-size: 13.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1814,6 +1881,16 @@ table.dense {
   font-size: 14px;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+/* In the catalog a name of ordinary length stays on one line: a table too
+   narrow for that is better read as records than with every name broken in
+   two. A longer name still wraps within the room this gives it. */
+#data-table .metric-name {
+  display: inline-block;
+  min-width: 13rem;
+}
+#data-table.stacked .metric-name {
+  min-width: 0;
 }
 .cell-sub {
   display: block;

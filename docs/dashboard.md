@@ -113,6 +113,12 @@ Filter by name or kind, sort by any column, and export the list as CSV.
 Selecting a row charts that metric. A green mark beside the latest window means
 it arrived within the last five minutes.
 
+Where the table is drawn as records, on a phone or in a narrow window, its
+headings are not on screen, so a *Sort by* control beside the records offers
+the same orders. The table is a table only while every name of ordinary length
+and every date fits on one line; narrower than that, records read better than
+a table with each of them broken in two.
+
 Catalog discovery is limited to 1,000 metric/kind entries and has no server
 pagination; the view says so when the limit is reached.
 
@@ -217,7 +223,8 @@ long metric name is cut short in its column, and shown whole in its tooltip and
 in the detail, instead of widening the table. On a card too narrow for both its
 name and its kind, the kind gives way and the name stays whole. Only the table
 of every statistic, a dozen columns meant to be compared down their length,
-scrolls sideways.
+scrolls sideways, and its first column, which says which window a row is, stays
+in view while it does.
 
 Chart colours are a fixed, ordered palette of eight, checked for separation
 under protanopia and deuteranopia as well as normal vision, on both the light
